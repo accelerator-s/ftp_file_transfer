@@ -1,5 +1,6 @@
 package FTP.Server;
 
+import FTP.Util.AppPaths;
 import FTP.Util.SecurityUtil;
 import FTP.Util.Util;
 import javax.net.ssl.KeyManagerFactory;
@@ -68,9 +69,9 @@ public class ServerConfig {
     public ServerConfig() {
         this.bindAddress = "127.0.0.1";
         this.controlPort = 2121;
-        this.rootDirectory = "share";
-        this.usersFile = "files/users/users.txt";
-        this.usersDatabase = "state/ftp_users.db";
+        this.rootDirectory = AppPaths.defaultRootDirectory();
+        this.usersFile = AppPaths.defaultUsersFile();
+        this.usersDatabase = AppPaths.defaultUsersDatabase();
         this.maxConnections = 50;
         this.maxConnectionsPerIp = 5;
         this.sessionTimeout = 300000;
@@ -146,10 +147,15 @@ public class ServerConfig {
         bindAddress = p.get("ftp.bind.address", "127.0.0.1").trim();
         if (bindAddress.isEmpty()) bindAddress = "127.0.0.1";
         controlPort = p.getInt("ftp.control.port", 2121);
-        rootDirectory = p.get("ftp.root.directory", "share").trim();
-        if (rootDirectory.isEmpty()) rootDirectory = "share";
-        usersFile = p.get("ftp.users.file", "files/users/users.txt").trim();
-        usersDatabase = p.get("ftp.users.database", "state/ftp_users.db").trim();
+        rootDirectory = AppPaths.resolveDefault(
+                p.get("ftp.root.directory", AppPaths.defaultRootDirectory()),
+                AppPaths.REL_ROOT_DIR, AppPaths.defaultRootDirectory());
+        usersFile = AppPaths.resolveDefault(
+                p.get("ftp.users.file", AppPaths.defaultUsersFile()),
+                AppPaths.REL_USERS_FILE, AppPaths.defaultUsersFile());
+        String storedDb = p.get("ftp.users.database", AppPaths.defaultUsersDatabase()).trim();
+        usersDatabase = storedDb.isEmpty() ? "" : AppPaths.resolveDefault(
+                storedDb, AppPaths.REL_USERS_DB, AppPaths.defaultUsersDatabase());
         maxConnections = p.getInt("ftp.max.connections", 50);
         maxConnectionsPerIp = p.getInt("ftp.max.connections.per.ip", 5);
         sessionTimeout = p.getLong("ftp.session.timeout", 300000L);

@@ -18,8 +18,9 @@ import java.util.Date;
  * @version 1.0
  */
 public class FileLogger {
-    private static final String LOG_DIR = "logs";
-    private static final String LOG_FILE = LOG_DIR + File.separator + "ftp-server.log";
+    private static final String LOG_DIR = AppPaths.defaultLogDir();
+    private static final File LOG_FILE_REF = AppPaths.defaultLogFile();
+    private static final String LOG_FILE = LOG_FILE_REF.getPath();
     private static final SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
     private static boolean enabled = true;
     /** 为 false 时跳过逐条命令等详细记录 */
@@ -28,6 +29,10 @@ public class FileLogger {
     private static long maxFileSizeBytes = 0;
     /** 保留的日志备份数，0 表示只保留当前文件 */
     private static int maxBackupFiles = 3;
+
+    public static File getLogFile() {
+        return LOG_FILE_REF;
+    }
 
     /**
      * 初始化日志，目录不存在时自动创建。
@@ -84,6 +89,10 @@ public class FileLogger {
     public static synchronized void log(String message) {
         if (!enabled) return;
 
+        File logDir = new File(LOG_DIR);
+        if (!logDir.exists()) {
+            logDir.mkdirs();
+        }
         rotateIfNeeded();
         File logFile = new File(LOG_FILE);
         boolean created = !logFile.exists();

@@ -1,5 +1,6 @@
 package FTP.Server;
 
+import FTP.Util.AppPaths;
 import FTP.Util.SecurityUtil;
 import FTP.Util.Util;
 import javax.swing.*;
@@ -136,10 +137,13 @@ final class ServerSetupWizard {
         );
 
         // 2. 目录与用户
-        JTextField rootField = field(new JTextField(base.getRootDirectory().isEmpty() ? "share" : base.getRootDirectory()));
+        JTextField rootField = field(new JTextField(base.getRootDirectory().isEmpty()
+                ? AppPaths.defaultRootDirectory() : base.getRootDirectory()));
         JComboBox<String> userSource = new JComboBox<>(new String[] {"SQLite 数据库", "文本文件"});
-        JTextField dbField = field(new JTextField(base.getUsersDatabase().isEmpty() ? "state/ftp_users.db" : base.getUsersDatabase()));
-        JTextField fileField = field(new JTextField(base.getUsersFile().isEmpty() ? "files/users/users.txt" : base.getUsersFile()));
+        JTextField dbField = field(new JTextField(base.getUsersDatabase().isEmpty()
+                ? AppPaths.defaultUsersDatabase() : base.getUsersDatabase()));
+        JTextField fileField = field(new JTextField(base.getUsersFile().isEmpty()
+                ? AppPaths.defaultUsersFile() : base.getUsersFile()));
         JPanel dbRow = SiteSettings.browseRow(108, "用户数据库", dbField, JFileChooser.FILES_ONLY, "SQLite 数据库 (*.db)", "db", "sqlite");
         JPanel fileRow = SiteSettings.browseRow(108, "用户文件", fileField, JFileChooser.FILES_ONLY, "文本文件 (*.txt)", "txt");
         userSource.setSelectedIndex(!base.getUsersDatabase().isEmpty() ? 0 : 1);
@@ -350,7 +354,7 @@ final class ServerSetupWizard {
         JButton leftBtn = dialogButton(firstRun ? "使用默认配置" : "取消", () -> {
             if (firstRun) {
                 try {
-                    SiteSettings.ensureDir("share");
+                    SiteSettings.ensureDir(base.getRootDirectory());
                     base.saveToPreferences();
                     ServerConfig.markInitialized();
                     completed = true;

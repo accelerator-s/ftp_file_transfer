@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-unix:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-amd64
+            os: ubuntu-24.04
+            target: all
+            platform: linux
+          - label: linux-arm64
+            os: ubuntu-24.04-arm
+            target: all
+            platform: linux
+          - label: macos-arm64
+            os: macos-15
+            target: dmg
+            platform: macos
+          - label: macos-x64
+            os: macos-15-intel
+            target: dmg
+            platform: macos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Install Linux packaging tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev fakeroot rpm
+
+      - name: Package (${{ matrix.label }})
+        run: bash packaging/package.sh "${{ matrix.target }}"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.label }}
+          path: build/dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            arch: x64
+          - label: windows-arm64
+            os: windows-11-arm
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Ensure 7-Zip is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files\7-Zip\7z.exe")) {
+            choco install 7zip -y --no-progress
+          }
+
+      - name: Package portable EXEs (${{ matrix.label }})
+        shell: pwsh
+        run: ./packaging/package-windows.ps1 -Arch "${{ matrix.arch }}"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.label }}
+          path: build/dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-unix, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            ## 安装与运行说明
+
+            客户端（`client`）与服务端（`server`）分别独立打包，均已内置裁剪后的 Java 运行时，无需额外安装 JDK/JRE。
+
+            ### Windows（免安装便携版）
+            - `*-windows-x64-portable.exe`（64 位 Intel/AMD）
+            - `*-windows-arm64-portable.exe`（ARM64）
+            - 双击即可直接运行，无需安装；数据自动保存在 `%LOCALAPPDATA%\ftp_file_transfer`。
+            - 如出现 SmartScreen 提示，点击 **更多信息 → 仍要运行**。
+
+            ### Linux（需要安装）
+            - Ubuntu / Debian：`sudo apt install ./ftp-file-transfer-client-*.deb`（或 `server`）
+            - Fedora / RHEL / openSUSE：`sudo rpm -i ftp-file-transfer-client-*.rpm`（或 `server`）
+            - 提供 `amd64`（`x86_64`）与 `arm64`（`aarch64`）版本。
+
+            ### macOS（需要安装）
+            - Apple Silicon（M1/M2/M3/M4）：`*-macos-arm64.dmg`
+            - Intel：`*-macos-x64.dmg`
+            - 打开 `.dmg` 将应用拖入 **应用程序（Applications）** 目录即可。
+            - 如首次打开提示“已损坏”或“无法验证开发者”，可执行：`xattr -cr "/Applications/FTP File Transfer Client.app"`（服务端对应替换名称）。
+
+            ### 默认数据目录
+            - Windows：`%LOCALAPPDATA%\ftp_file_transfer\`
+            - Linux：`~/.local/share/ftp_file_transfer/`
+            - macOS：`~/Library/Application Support/ftp_file_transfer/`
+
+            所有安装包均附带 `SHA256SUMS.txt` 校验文件。

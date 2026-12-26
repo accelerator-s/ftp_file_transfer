@@ -1,5 +1,6 @@
 package FTP.Server;
 
+import FTP.Util.AppPaths;
 import FTP.Util.SecurityUtil;
 import FTP.Util.Util;
 import javax.swing.*;
@@ -158,9 +159,9 @@ final class SiteSettings {
         JTextField rootField = field(new JTextField(current.getRootDirectory()));
         JComboBox<String> userSource = new JComboBox<>(new String[] {"SQLite 数据库", "文本文件"});
         JTextField dbField = field(new JTextField(current.getUsersDatabase().isEmpty()
-                ? "state/ftp_users.db" : current.getUsersDatabase()));
+                ? AppPaths.defaultUsersDatabase() : current.getUsersDatabase()));
         JTextField fileField = field(new JTextField(current.getUsersFile().isEmpty()
-                ? "files/users/users.txt" : current.getUsersFile()));
+                ? AppPaths.defaultUsersFile() : current.getUsersFile()));
         JPanel dbRow = browseRow("用户数据库", dbField, JFileChooser.FILES_ONLY, "SQLite 数据库 (*.db)", "db", "sqlite");
         JPanel fileRow = browseRow("用户文件", fileField, JFileChooser.FILES_ONLY, "文本文件 (*.txt)", "txt");
         boolean useDb = !current.getUsersDatabase().trim().isEmpty();

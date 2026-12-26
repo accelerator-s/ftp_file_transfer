@@ -1,6 +1,7 @@
 package FTP.Server;
 
 import FTP.Util.AppInfo;
+import FTP.Util.FileLogger;
 import FTP.Util.ShellIcon;
 import FTP.Util.TraySupport;
 import FTP.Util.Util;
@@ -775,7 +776,7 @@ public class ServerGUI extends JFrame {
 
     /** 只读日志末尾。关闭站点后仍能查看最近的记录。 */
     private void readLog() {
-        File file = new File("logs/ftp-server.log");
+        File file = FileLogger.getLogFile();
         long modified = file.lastModified(), size = file.length();
         if (loadingLog || !file.isFile() || (modified == lastModified && size == lastSize)) return;
         loadingLog = true;

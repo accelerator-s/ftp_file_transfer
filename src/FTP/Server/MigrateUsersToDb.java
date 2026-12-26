@@ -1,5 +1,6 @@
 package FTP.Server;
 
+import FTP.Util.AppPaths;
 import FTP.Util.Util;
 import java.io.BufferedReader;
 import java.io.File;
@@ -32,7 +33,7 @@ public class MigrateUsersToDb {
     private static final String CREATE_TABLE = SqliteUserStore.CREATE_TABLE;
 
     public static void main(String[] args) {
-        String txtPath = args.length >= 1 ? args[0] : "files/users/users.txt";
+        String txtPath = args.length >= 1 ? args[0] : AppPaths.defaultUsersFile();
         String dbPath;
         if (args.length >= 2) {
             dbPath = args[1];
@@ -41,9 +42,9 @@ public class MigrateUsersToDb {
                 ServerConfig cfg = new ServerConfig();
                 cfg.loadFromPreferences();
                 dbPath = cfg.getUsersDatabase().trim();
-                if (dbPath.isEmpty()) dbPath = "state/ftp_users.db";
+                if (dbPath.isEmpty()) dbPath = AppPaths.defaultUsersDatabase();
             } catch (IOException e) {
-                dbPath = "state/ftp_users.db";
+                dbPath = AppPaths.defaultUsersDatabase();
             }
         }
 

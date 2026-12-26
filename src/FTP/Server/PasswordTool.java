@@ -1,5 +1,6 @@
 package FTP.Server;
 
+import FTP.Util.AppPaths;
 import FTP.Util.Util;
 import org.mindrot.jbcrypt.BCrypt;
 
@@ -40,7 +41,7 @@ public class PasswordTool {
             String username = args[1];
             String password = args[2];
             String profileStr = args[3].toUpperCase();
-            String usersPath = args.length > 4 ? args[4] : "files/users/users.txt";
+            String usersPath = args.length > 4 ? args[4] : AppPaths.defaultUsersFile();
             addUser(username, password, profileStr, usersPath);
         } else if ("hash".equals(cmd)) {
             if (args.length < 2) {
