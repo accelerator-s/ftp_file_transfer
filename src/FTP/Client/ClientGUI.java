@@ -1866,12 +1866,13 @@ public class ClientGUI extends JFrame {
         Runnable finish = () -> {
             if (files == clipboard) clipboard = plan.remaining();
             else clipboard = plan.afterDrag(clipboard);
+            DefaultMutableTreeNode base = active != null ? active.treeNode : root;
             plan.completedFolders((before, after) -> {
                 if (files.move) {
-                    DefaultMutableTreeNode old = folderNode(child(files.directory, before), false);
+                    DefaultMutableTreeNode old = folderNode(base, child(files.directory, before), false);
                     if (old != null) old.removeFromParent();
                 }
-                folderNode(child(folder, after), true);
+                folderNode(base, child(folder, after), true);
             });
             if (plan.count() > 0) record("已" + action + " " + plan.count() + " 项到 " + folder, LINK);
             refresh();
