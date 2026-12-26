@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "21"
           cache: maven
 
       - name: Install Linux packaging tools
@@ -81,7 +81,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "21"
           cache: maven
 
       - name: Ensure 7-Zip is installed
@@ -114,11 +114,8 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256 checksums
-        run: |
-          cd artifacts
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
+      - name: List artifacts
+        run: ls -lh artifacts
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -128,7 +125,7 @@ jobs:
           body: |
             ## 安装与运行说明
 
-            客户端（`client`）与服务端（`server`）分别独立打包，均已内置裁剪后的 Java 运行时，无需额外安装 JDK/JRE。
+            客户端（`client`）与服务端（`server`）分别独立打包，且无需额外安装 JDK/JRE。
 
             ### Windows（免安装便携版）
             - `*-windows-x64-portable.exe`（64 位 Intel/AMD）
@@ -151,5 +148,3 @@ jobs:
             - Windows：`%LOCALAPPDATA%\ftp_file_transfer\`
             - Linux：`~/.local/share/ftp_file_transfer/`
             - macOS：`~/Library/Application Support/ftp_file_transfer/`
-
-            所有安装包均附带 `SHA256SUMS.txt` 校验文件。
