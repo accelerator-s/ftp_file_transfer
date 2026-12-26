@@ -85,10 +85,7 @@ final class FilePreviewWindow extends JFrame {
         setResizable(true);
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setIconImages(windowIcons(icon));
-        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        setMinimumSize(new Dimension(Math.min(screen.width, px(560)), Math.min(screen.height, px(400))));
-        setSize(Math.min(screen.width, px(960)), Math.min(screen.height - px(36), px(680)));
-        setLocationRelativeTo(null);
+        bindWindowMemory(this, "FTP.Client.FilePreviewWindow", px(960), px(680), px(560), px(400));
 
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) {
@@ -907,8 +904,8 @@ final class FilePreviewWindow extends JFrame {
             Color line = themeColors[4];
             Color activeFg = themeColors[1];
             Color idleFg = themeColors[6];
-            filesTabBtn.setFont(FONT.deriveFont(outlineTab[0] ? Font.PLAIN : Font.BOLD, fontSize(13f)));
-            outlineTabBtn.setFont(FONT.deriveFont(outlineTab[0] ? Font.BOLD : Font.PLAIN, fontSize(13f)));
+            filesTabBtn.setFont(FONT.deriveFont(outlineTab[0] ? Font.PLAIN : Font.BOLD, fontSize(14f)));
+            outlineTabBtn.setFont(FONT.deriveFont(outlineTab[0] ? Font.BOLD : Font.PLAIN, fontSize(14f)));
             filesTabBtn.setForeground(outlineTab[0] ? idleFg : activeFg);
             outlineTabBtn.setForeground(outlineTab[0] ? activeFg : idleFg);
             filesTabBtn.setBorder(BorderFactory.createCompoundBorder(
@@ -989,41 +986,77 @@ final class FilePreviewWindow extends JFrame {
             } catch (Exception ignored) {}
         };
 
+        int[] selectedOutlineIdx = {-1};
+        List<JButton> outlineButtons = new ArrayList<>();
+        List<Integer> outlineIndentPx = new ArrayList<>();
+        Runnable syncOutlineSelection = () -> {
+            for (int i = 0; i < outlineButtons.size(); i++) {
+                JButton btn = outlineButtons.get(i);
+                boolean isSel = (i == selectedOutlineIdx[0]);
+                int indent = outlineIndentPx.get(i);
+                btn.setBackground(isSel ? themeColors[5] : themeColors[2]);
+                btn.setForeground(isSel ? themeColors[1] : themeColors[6]);
+                btn.setFont(FONT.deriveFont(isSel ? Font.BOLD : Font.PLAIN, fontSize(isSel ? 14.5f : 14f)));
+                if (isSel) {
+                    btn.setBorder(BorderFactory.createCompoundBorder(
+                            new MatteBorder(0, Math.max(2, px(3)), 0, 0, BLUE),
+                            new EmptyBorder(px(5), Math.max(px(4), indent - Math.max(2, px(3))), px(5), px(10))));
+                } else {
+                    btn.setBorder(new EmptyBorder(px(5), indent, px(5), px(10)));
+                }
+            }
+            outlineList.repaint();
+        };
+
         Runnable rebuildOutline = () -> {
             String md = textArea.getText();
             outlineList.removeAll();
+            outlineButtons.clear();
+            outlineIndentPx.clear();
             outlineList.setBackground(themeColors[2]);
             outlineScroll.getViewport().setBackground(themeColors[2]);
             List<PreviewParsers.MdHeading> headings = PreviewParsers.extractMarkdownHeadings(md);
+            if (selectedOutlineIdx[0] >= headings.size()) {
+                selectedOutlineIdx[0] = headings.isEmpty() ? -1 : 0;
+            } else if (selectedOutlineIdx[0] < 0 && !headings.isEmpty()) {
+                selectedOutlineIdx[0] = 0;
+            }
             int minLevel = 6;
             for (PreviewParsers.MdHeading h : headings) minLevel = Math.min(minLevel, h.level);
             if (headings.isEmpty()) {
                 JLabel emptyLbl = new JLabel("（无标题大纲）");
                 emptyLbl.setForeground(themeColors[6]);
-                emptyLbl.setFont(FONT.deriveFont(fontSize(12f)));
+                emptyLbl.setFont(FONT.deriveFont(fontSize(13f)));
                 emptyLbl.setBorder(new EmptyBorder(px(12), px(14), px(12), px(14)));
                 outlineList.add(emptyLbl);
             } else {
-                for (PreviewParsers.MdHeading h : headings) {
+                for (int i = 0; i < headings.size(); i++) {
+                    final int idx = i;
+                    PreviewParsers.MdHeading h = headings.get(i);
                     int indent = px(14 + Math.max(0, h.level - minLevel) * 14);
                     JButton hb = new JButton(h.text);
                     hb.setUI(new javax.swing.plaf.basic.BasicButtonUI());
                     hb.setHorizontalAlignment(SwingConstants.LEFT);
                     hb.setFocusPainted(false);
                     hb.setOpaque(true);
-                    hb.setBackground(themeColors[2]);
-                    hb.setForeground(h.level == minLevel ? themeColors[1] : themeColors[3]);
-                    hb.setFont(FONT.deriveFont(h.level == minLevel ? Font.BOLD : Font.PLAIN, fontSize(12.5f)));
-                    hb.setBorder(new EmptyBorder(px(4), indent, px(4), px(10)));
-                    hb.setMaximumSize(new Dimension(Integer.MAX_VALUE, px(28)));
+                    hb.setMaximumSize(new Dimension(Integer.MAX_VALUE, px(32)));
                     hb.setAlignmentX(Component.LEFT_ALIGNMENT);
                     hb.setToolTipText(h.text);
                     handCursor(hb);
                     hb.addMouseListener(new MouseAdapter() {
-                        @Override public void mouseEntered(MouseEvent e) { hb.setBackground(themeColors[5]); }
-                        @Override public void mouseExited(MouseEvent e) { hb.setBackground(themeColors[2]); }
+                        @Override public void mouseEntered(MouseEvent e) {
+                            hb.setBackground(themeColors[5]);
+                            if (idx != selectedOutlineIdx[0]) hb.setForeground(themeColors[3]);
+                        }
+                        @Override public void mouseExited(MouseEvent e) {
+                            boolean isSel = (idx == selectedOutlineIdx[0]);
+                            hb.setBackground(isSel ? themeColors[5] : themeColors[2]);
+                            hb.setForeground(isSel ? themeColors[1] : themeColors[6]);
+                        }
                     });
                     hb.addActionListener(e -> {
+                        selectedOutlineIdx[0] = idx;
+                        syncOutlineSelection.run();
                         if (sourceMode[0]) {
                             targetLine[0] = h.lineIndex;
                             jumpLineHolder[0].run();
@@ -1031,8 +1064,11 @@ final class FilePreviewWindow extends JFrame {
                             htmlPane.scrollToReference(h.anchor);
                         }
                     });
+                    outlineButtons.add(hb);
+                    outlineIndentPx.add(indent);
                     outlineList.add(hb);
                 }
+                syncOutlineSelection.run();
             }
             outlineList.add(Box.createVerticalGlue());
             outlineList.revalidate();

@@ -22,6 +22,99 @@ final class SvgTrayVector {
 
     private SvgTrayVector() {}
 
+    static void paintServerPlain(Graphics2D g, double targetSize) {
+        Graphics2D g2 = (Graphics2D) g.create();
+        prepare(g2, targetSize);
+
+        // 与 static/icons/server.svg 一致的居中无角标服务器矢量图形
+        Path2D topFill = new Path2D.Double();
+        topFill.moveTo(72, 348);
+        topFill.lineTo(126, 91);
+        topFill.quadTo(140, 31, 203, 31);
+        topFill.lineTo(815, 31);
+        topFill.quadTo(878, 31, 894, 91);
+        topFill.lineTo(948, 348);
+        topFill.closePath();
+        g2.setColor(Color.WHITE);
+        g2.fill(topFill);
+
+        Path2D midFill = new Path2D.Double();
+        midFill.moveTo(76, 755);
+        midFill.lineTo(127, 528);
+        midFill.quadTo(140, 477, 203, 477);
+        midFill.lineTo(815, 477);
+        midFill.quadTo(878, 477, 893, 528);
+        midFill.lineTo(945, 755);
+        midFill.closePath();
+        g2.fill(midFill);
+
+        g2.fill(new RoundRectangle2D.Double(45, 721, 934, 272, 272, 272));
+
+        // 中间半透明蓝色阴影条
+        g2.setColor(SHADOW_BLUE);
+        g2.fill(new Rectangle2D.Double(97.75, 586.47, 816.10, 62.06));
+
+        // 底层右侧三个蓝点
+        g2.setColor(BLUE);
+        fillCircle(g2, 575.61, 850.23, 40.34, 37.24);
+        fillCircle(g2, 696.63, 850.23, 40.34, 37.24);
+        fillCircle(g2, 814.55, 850.23, 40.34, 37.24);
+
+        // 中间蓝色侧边连接支架
+        Path2D bracket = new Path2D.Double();
+        bracket.moveTo(913.84, 766.45);
+        bracket.lineTo(864.19, 536.82);
+        bracket.curveTo(861.09, 521.31, 839.37, 505.79, 817.65, 505.79);
+        bracket.lineTo(203.25, 505.79);
+        bracket.curveTo(178.42, 505.79, 159.81, 518.21, 156.70, 536.82);
+        bracket.lineTo(107.05, 766.45);
+        bracket.lineTo(44.99, 754.04);
+        bracket.lineTo(94.64, 524.41);
+        bracket.curveTo(103.95, 477.87, 150.50, 446.84, 203.25, 446.84);
+        bracket.lineTo(814.55, 446.84);
+        bracket.curveTo(867.30, 446.84, 913.84, 480.97, 923.15, 524.41);
+        bracket.lineTo(972.80, 754.04);
+        bracket.closePath();
+        g2.fill(bracket);
+
+        // 底层深灰圆角描边
+        float stroke = outlineStroke(targetSize);
+        g2.setColor(OUTLINE);
+        g2.setStroke(new BasicStroke(stroke, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g2.draw(new RoundRectangle2D.Double(44.99, 722.0, 934.0, 270.0, 268, 268));
+
+        // 底层左侧浅蓝横条
+        g2.setColor(LIGHT_BLUE);
+        g2.fill(new RoundRectangle2D.Double(203.25, 822.30, 214.11, 62.06, 62.06, 62.06));
+
+        // 顶层梯形深灰描边
+        Path2D topStroke = new Path2D.Double();
+        topStroke.moveTo(72.0, 348.0);
+        topStroke.lineTo(126.0, 91.0);
+        topStroke.curveTo(135.0, 52.0, 162.0, 31.0, 203.25, 31.0);
+        topStroke.lineTo(814.55, 31.0);
+        topStroke.curveTo(856.0, 31.0, 884.0, 52.0, 894.0, 91.0);
+        topStroke.lineTo(948.0, 348.0);
+        topStroke.closePath();
+        g2.setColor(OUTLINE);
+        g2.draw(topStroke);
+
+        // 中层白色胶囊与深灰描边
+        RoundRectangle2D.Double midCapsule = new RoundRectangle2D.Double(44.99, 306.0, 934.0, 270.0, 268, 268);
+        g2.setColor(Color.WHITE);
+        g2.fill(midCapsule);
+        g2.setColor(OUTLINE);
+        g2.draw(midCapsule);
+
+        // 中层右侧三个蓝点
+        g2.setColor(BLUE);
+        fillCircle(g2, 575.61, 446.84, 40.34, 37.24);
+        fillCircle(g2, 690.42, 446.84, 40.34, 37.24);
+        fillCircle(g2, 802.13, 446.84, 40.34, 40.34);
+
+        g2.dispose();
+    }
+
     static void paintServer(Graphics2D g, double targetSize, boolean running) {
         Graphics2D g2 = (Graphics2D) g.create();
         prepare(g2, targetSize);
@@ -233,5 +326,9 @@ final class SvgTrayVector {
 
     private static void fillCircle(Graphics2D g2, double cx, double cy, double r) {
         g2.fill(new Ellipse2D.Double(cx - r, cy - r, r * 2, r * 2));
+    }
+
+    private static void fillCircle(Graphics2D g2, double cx, double cy, double rx, double ry) {
+        g2.fill(new Ellipse2D.Double(cx - rx, cy - ry, rx * 2, ry * 2));
     }
 }

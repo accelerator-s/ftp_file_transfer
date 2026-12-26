@@ -142,7 +142,7 @@ public class ServerGUI extends JFrame {
         JPanel top = panel(new BorderLayout(), BAR);
         JPanel nav = pad(panel(new BorderLayout(7, 0), BAR), 5, 7);
         nav.add(row(back, forward), BorderLayout.WEST);
-        address.setIcon(SERVER.icon(px(17)));
+        address.setIcon(SERVER_LEGACY.icon(px(17)));
         address.setIconTextGap(px(9));
         address.setOpaque(true);
         address.setBackground(PAPER);
@@ -241,13 +241,33 @@ public class ServerGUI extends JFrame {
         JPanel home = panel(new BorderLayout(), PAPER);
         JPanel top = panel(new BorderLayout(), PAPER);
         JPanel features = pad(panel(new GridLayout(1, 0, 3, 0), PAPER), 9, 6);
-        features.add(button("基本设置", SETTINGS, 35, () -> settings(0)));
-        features.add(button("连接限制", NETWORK, 35, () -> settings(1)));
-        features.add(button("SSL 设置", LOCK, 35, () -> settings(2)));
-        features.add(button("安全防护", LOCK, 35, () -> settings(3)));
-        features.add(button("FTP 用户", USERS, 35, () -> showPage(1, true)));
-        features.add(button("连接管理", NETWORK, 35, () -> showPage(2, true)));
-        features.add(button("服务器日志", LOG, 35, () -> showPage(3, true)));
+        JButton[] featureBtns = {
+                button("基本设置", SETTINGS, 35, () -> settings(0)),
+                button("连接限制", NETWORK, 35, () -> settings(1)),
+                button("SSL 设置", LOCK, 35, () -> settings(2)),
+                button("安全防护", LOCK, 35, () -> settings(3)),
+                button("FTP 用户", USERS, 35, () -> showPage(1, true)),
+                button("连接管理", NETWORK, 35, () -> showPage(2, true)),
+                button("服务器日志", LOG, 35, () -> showPage(3, true))
+        };
+        String[] featureLabels = {"基本设置", "连接限制", "SSL 设置", "安全防护", "FTP 用户", "连接管理", "服务器日志"};
+        for (int i = 0; i < featureBtns.length; i++) {
+            featureBtns[i].setToolTipText(featureLabels[i]);
+            features.add(featureBtns[i]);
+        }
+        features.addComponentListener(new ComponentAdapter() {
+            private Boolean compact;
+            @Override public void componentResized(ComponentEvent e) {
+                boolean next = features.getWidth() > 0 && features.getWidth() < px(520);
+                if (compact != null && compact == next) return;
+                compact = next;
+                for (int i = 0; i < featureBtns.length; i++) {
+                    featureBtns[i].setText(next ? "" : featureLabels[i]);
+                }
+                features.revalidate();
+                features.repaint();
+            }
+        });
         top.add(section("FTP"), BorderLayout.NORTH);
         top.add(features);
         top.add(section("站点信息"), BorderLayout.SOUTH);
@@ -615,7 +635,7 @@ public class ServerGUI extends JFrame {
         content.add(remember);
 
         int choice = JOptionPane.showConfirmDialog(this, content, "关闭服务端窗口",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, SERVER.icon(px(32)));
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, SERVER_LEGACY.icon(px(32)));
         if (choice != JOptionPane.OK_OPTION) return;
 
         if (toTray.isSelected() && trayReady) {
@@ -700,6 +720,22 @@ public class ServerGUI extends JFrame {
             }
             return false;
         }
+        if (config.getControlPort() >= 1 && config.getControlPort() <= 65535) {
+            try (java.net.ServerSocket probe = new java.net.ServerSocket(
+                    config.getControlPort(), 1, config.getBindInetAddress())) {
+                // 仅探测端口是否可用，随后立即关闭交给 FtpServer 正式监听。
+            } catch (java.net.BindException busy) {
+                restarting = false;
+                String msg = "端口 " + config.getControlPort() + "（" + config.getBindAddress()
+                        + "）已被其他程序占用，已阻止启动。\n请先关闭占用该端口的程序，或在“基本设置”中更换控制端口。";
+                status.setText("启动失败：端口 " + config.getControlPort() + " 已被占用。");
+                updateState();
+                error(this, msg);
+                return false;
+            } catch (IOException ignored) {
+                // 其他网络异常交由正式启动流程统一提示。
+            }
+        }
         FtpServer instance = new FtpServer();
         server = instance;
         listening = false;
@@ -754,8 +790,15 @@ public class ServerGUI extends JFrame {
                 }
                 restarting = false;
                 if (failure != null) {
-                    status.setText("服务器出错，" + (failure instanceof Exception ? Util.describe(
-                            (Exception) failure) : failure.toString()));
+                    if (isPortInUse(failure)) {
+                        status.setText("启动失败：端口 " + config.getControlPort() + " 已被占用。");
+                        updateState();
+                        error(ServerGUI.this, "端口 " + config.getControlPort() + "（" + config.getBindAddress()
+                                + "）已被其他程序占用，已阻止启动。\n请先关闭占用该端口的程序，或在“基本设置”中更换控制端口。");
+                    } else {
+                        status.setText("服务器出错，" + (failure instanceof Exception ? Util.describe(
+                                (Exception) failure) : failure.toString()));
+                    }
                 } else {
                     status.setText("FTP 站点已停止。");
                 }
@@ -764,6 +807,15 @@ public class ServerGUI extends JFrame {
             }
         }.execute();
         return true;
+    }
+
+    private static boolean isPortInUse(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof java.net.BindException) return true;
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private void stop(boolean restartAfter, boolean exitAfter) {

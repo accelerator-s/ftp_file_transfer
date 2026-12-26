@@ -85,6 +85,21 @@ public class ClientGUI extends JFrame {
     private RemoteFiles session;
     private boolean busy, updatingTree;
     private final Map<ShellIcon, Icon> icons = new EnumMap<>(ShellIcon.class);
+    private final Map<JButton, String> buttonLabels = new IdentityHashMap<>();
+    private final List<JLabel> homeGroupLabels = new ArrayList<>();
+    private final List<JLabel> viewGroupLabels = new ArrayList<>();
+    private final int[] homeTierWidths = new int[5];
+    private int homeTier = -1;
+    private boolean applyingTier;
+    private String connectLabel = "连接";
+    private Dimension connectFullSize;
+    private Dimension connectIconSize;
+    private JButton[] homeStackedButtons;
+    private JButton[] homeBigButtons;
+    private JPanel homePanel;
+    private JPanel viewPanel;
+    private JPanel loginGrid;
+    private Component optionsStrut;
     private final TraySupport tray;
     private ClientPrefs prefs;
     private java.nio.file.Path previewTempDir;
@@ -92,7 +107,7 @@ public class ClientGUI extends JFrame {
     public ClientGUI() {
         super("FTP文件传输助手 - 客户端");
         tray = new TraySupport(this, TRAY_CLIENT, "FTP文件传输助手 - 客户端", this::buildTrayMenu);
-        window(this, NETWORK, 1150, 740, 970);
+        window(this, NETWORK, 1150, 740, 560);
         tray.install();
         prefs = ClientPrefs.load();
         JPanel main = panel(new BorderLayout(), PAPER);
@@ -142,6 +157,9 @@ public class ClientGUI extends JFrame {
         table.setTransferHandler(new Drops(null));
         tree.setTransferHandler(new Drops(null));
         up.setTransferHandler(new Drops(null));
+        DragSource ds = DragSource.getDefaultDragSource();
+        ds.addDragSourceListener(dragCursorUpdater);
+        ds.addDragSourceMotionListener(dragCursorUpdater);
         for (JTextField input : new JTextField[] {host, port, user, password}) input.addActionListener(
                 e -> connect.doClick());
         addWindowListener(new WindowAdapter() {
@@ -154,6 +172,9 @@ public class ClientGUI extends JFrame {
                 dispose();
             }
             @Override public void windowClosed(WindowEvent e) {
+                DragSource ds = DragSource.getDefaultDragSource();
+                ds.removeDragSourceListener(dragCursorUpdater);
+                ds.removeDragSourceMotionListener(dragCursorUpdater);
                 for (Connection c : connections) c.remote.close();
                 connections.clear();
                 cleanupPreviewTemp();
@@ -172,6 +193,7 @@ public class ClientGUI extends JFrame {
         final ServerLogin login;
         final RemoteFiles remote;
         final List<String> history = new ArrayList<>();
+        final DefaultMutableTreeNode treeNode;
         String path = "/", filter = "";
         int index = -1;
         FileTransfer clipboard;
@@ -179,7 +201,16 @@ public class ClientGUI extends JFrame {
         Connection(ServerLogin login, RemoteFiles remote) {
             this.login = login;
             this.remote = remote;
+            this.treeNode = new DefaultMutableTreeNode(this);
         }
+    }
+
+    private String serverTitle(Connection c) {
+        String addr = c.login.host + ":" + c.login.port;
+        long sameAddr = connections.stream()
+                .filter(o -> o.login.host.equalsIgnoreCase(c.login.host) && o.login.port == c.login.port)
+                .count();
+        return sameAddr > 1 ? c.login.user + " @ " + addr : addr;
     }
 
     private void showLogin(ServerLogin login) {
@@ -224,9 +255,8 @@ public class ClientGUI extends JFrame {
         table.clearSelection();
         replaceRows(files, Collections.emptyList());
         filter.setText(next == null ? "" : next.filter);
-        root.removeAllChildren();
         if (next != null) showLogin(next.login);
-        updateTree(new FTPFile[0]);
+        syncTreeSelection(Collections.emptyList());
         showPath();
         updateControls();
         selectTab("主页");
@@ -354,12 +384,12 @@ public class ClientGUI extends JFrame {
     private void buildRibbon() {
         JButton menu = button("文件", null, 0, () -> {
             JPopupMenu popup = new JPopupMenu();
-            popup.add(item("新建连接…", SERVER, this::newConnection)).setEnabled(!busy);
+            popup.add(item("新建连接…", NETWORK, this::newConnection)).setEnabled(!busy);
             if (!connections.isEmpty()) {
                 popup.addSeparator();
                 for (Connection c : connections) {
                     String caption = c.login.label() + (c.login.passive ? "  被动" : "  主动");
-                    JMenuItem entry = item(caption, c == active ? CHECK : SERVER, () -> activate(c));
+                    JMenuItem entry = item(caption, c == active ? CHECK : SERVER_LEGACY, () -> activate(c));
                     entry.setEnabled(!busy && c != active);
                     popup.add(entry);
                 }
@@ -391,25 +421,46 @@ public class ClientGUI extends JFrame {
             tabs.add(pad(tab, 4, 18));
         }
         ribbon.setBorder(BorderFactory.createMatteBorder(1, 0, 1, 0, RULE));
+        homeStackedButtons = new JButton[] {cut, copyFiles, paste, open, copy, properties};
+        homeBigButtons = new JButton[] {upload, download, delete, rename, create};
+        for (JButton b : homeStackedButtons) {
+            buttonLabels.put(b, b.getText());
+            b.setToolTipText(b.getText());
+        }
+        for (JButton b : homeBigButtons) {
+            buttonLabels.put(b, b.getText());
+            b.setToolTipText(b.getText());
+        }
         JPanel home = row();
+        homePanel = home;
         JPanel login = panel(new GridBagLayout(), null);
+        loginGrid = login;
         // 固定两种连接状态下的占位，避免切换文字后功能区折行。
-        connect.setPreferredSize(connect.getPreferredSize());
+        connect.setText("断开连接");
+        connectFullSize = connect.getPreferredSize();
+        connect.setText("");
+        connectIconSize = connect.getPreferredSize();
+        connect.setText("断开连接");
+        connect.setPreferredSize(connectFullSize);
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
         for (JTextField input : new JTextField[] {host, user, password}) {
-            input.setPreferredSize(new Dimension(px(input == host ? 124 : 110), px(26)));
+            int w = windows ? (input == host ? 104 : 84) : (input == host ? 124 : 110);
+            input.setPreferredSize(new Dimension(px(w), px(26)));
             input.setDisabledTextColor(MUTED);
         }
         port.setDisabledTextColor(MUTED);
         mode.setPreferredSize(new Dimension(px(96), px(26)));
         handCursor(mode);
         tls.setOpaque(false);
-        tls.setToolTipText("使用 TLS 加密控制连接");
+        tls.setToolTipText("启用 FTPS（使用 TLS 加密控制连接）");
         handCursor(tls);
         rememberPwd.setOpaque(false);
+        rememberPwd.setToolTipText("记住密码");
         handCursor(rememberPwd);
         JPanel optionsRow = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         optionsRow.add(tls);
-        optionsRow.add(Box.createHorizontalStrut(px(8)));
+        optionsStrut = Box.createHorizontalStrut(windows ? px(4) : px(8));
+        optionsRow.add(optionsStrut);
         optionsRow.add(rememberPwd);
         Component[][] cells = {{new JLabel("服务器"), host, new JLabel("用户名"), user, mode},
             {new JLabel("端口"), port, new JLabel("密码"), password, optionsRow}
@@ -419,20 +470,18 @@ public class ClientGUI extends JFrame {
                 GridBagConstraints c = new GridBagConstraints();
                 c.gridx = x;
                 c.gridy = y;
-                c.insets = new Insets(px(3), px(4), px(3), px(4));
+                int hGap = windows ? px(2) : px(4);
+                c.insets = new Insets(px(3), hGap, px(3), hGap);
                 c.fill = GridBagConstraints.HORIZONTAL;
                 login.add(cells[y][x], c);
             }
         }
-        home.add(group("服务器连接", login, connect));
-        home.add(group("传输", upload, download));
-        home.add(group("组织", stack(cut, copyFiles, paste), delete, rename, create));
-        home.add(group("文件", stack(open, copy, properties)));
-        // 桌面字体较宽时，窄窗口允许水平滚动。
-        JScrollPane strip = scroll(home);
-        strip.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
-        strip.getViewport().setBackground(BAR);
-        strip.setPreferredSize(home.getPreferredSize());
+        home.add(group("服务器连接", homeGroupLabels, login, connect));
+        home.add(group("传输", homeGroupLabels, upload, download));
+        home.add(group("组织", homeGroupLabels, stack(cut, copyFiles, paste), delete, rename, create));
+        home.add(group("文件", homeGroupLabels, stack(open, copy, properties)));
+        measureHomeTierWidths();
+        RibbonScrollPane strip = new RibbonScrollPane(home);
         ribbon.add(strip, "主页");
         JCheckBox nav = new JCheckBox("导航窗格", true);
         handCursor(nav);
@@ -445,10 +494,182 @@ public class ClientGUI extends JFrame {
         showLog.addActionListener(e -> toggleLog());
         JButton compact = button("紧凑列表", LIST, 30, () -> table.setRowHeight(px(22)));
         JButton normal = button("详细信息", ShellIcon.PROPERTIES, 30, () -> table.setRowHeight(px(27)));
-        ribbon.add(row(group("窗格", stack(nav, showLog)), group("布局", normal, compact),
-                       group("当前文件夹", button("刷新", REFRESH, 30, refresh::doClick),
-                             button("转到地址", FOLDER, 30, this::editAddress))), "查看");
+        JButton viewRefresh = button("刷新", REFRESH, 30, refresh::doClick);
+        JButton viewAddr = button("转到地址", FOLDER, 30, this::editAddress);
+        JButton[] viewBig = {normal, compact, viewRefresh, viewAddr};
+        for (JButton b : viewBig) {
+            buttonLabels.put(b, b.getText());
+            b.setToolTipText(b.getText());
+        }
+        JPanel viewRow = row(group("窗格", viewGroupLabels, stack(nav, showLog)),
+                             group("布局", viewGroupLabels, normal, compact),
+                             group("当前文件夹", viewGroupLabels, viewRefresh, viewAddr));
+        viewPanel = viewRow;
+        RibbonScrollPane viewStrip = new RibbonScrollPane(viewRow);
+        ribbon.add(viewStrip, "查看");
+        int viewFullWidth = viewRow.getPreferredSize().width;
+        ribbon.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent e) {
+                updateRibbonResponsiveness(viewBig, viewFullWidth);
+            }
+        });
         selectTab("主页");
+        SwingUtilities.invokeLater(() -> updateRibbonResponsiveness(viewBig, viewFullWidth));
+    }
+
+    private String buttonText(JButton b) {
+        return buttonLabels.getOrDefault(b, b.getText());
+    }
+
+    private void syncConnectButton() {
+        boolean iconOnly = homeTier >= 3;
+        connect.setText(iconOnly ? "" : connectLabel);
+        connect.setToolTipText(iconOnly ? connectLabel : null);
+        Dimension target = iconOnly ? connectIconSize : connectFullSize;
+        if (target != null) {
+            connect.setPreferredSize(target);
+        }
+    }
+
+    private void applyHomeTier(int tier) {
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+        homeTier = tier;
+        boolean hideStackedText = tier >= 1;
+        boolean hideBigText = tier >= 2;
+        boolean compactLogin = tier >= 3;
+        boolean hideGroupTitles = tier >= 4;
+
+        for (JButton b : homeStackedButtons) {
+            b.setText(hideStackedText ? "" : buttonLabels.get(b));
+            b.setBorder(new javax.swing.border.EmptyBorder(
+                    px(4), hideStackedText ? px(5) : px(8), px(4), hideStackedText ? px(5) : px(8)));
+        }
+        for (JButton b : homeBigButtons) {
+            b.setText(hideBigText ? "" : buttonLabels.get(b));
+            b.setBorder(new javax.swing.border.EmptyBorder(
+                    px(4), hideBigText ? px(5) : px(8), px(4), hideBigText ? px(5) : px(8)));
+        }
+        syncConnectButton();
+
+        int hostW = tier >= 4 ? 78 : tier == 3 ? 90 : (windows ? 104 : 124);
+        int credW = tier >= 4 ? 54 : tier == 3 ? 66 : (windows ? 84 : 110);
+        int modeW = tier >= 4 ? 74 : tier == 3 ? 80 : 96;
+        host.setColumns(tier >= 4 ? 5 : tier == 3 ? 6 : 10);
+        user.setColumns(tier >= 4 ? 4 : tier == 3 ? 5 : 9);
+        password.setColumns(tier >= 4 ? 4 : tier == 3 ? 5 : 9);
+        Dimension hostDim = new Dimension(px(hostW), px(26));
+        Dimension credDim = new Dimension(px(credW), px(26));
+        Dimension modeDim = new Dimension(px(modeW), px(26));
+        host.setPreferredSize(hostDim);
+        host.setMinimumSize(hostDim);
+        user.setPreferredSize(credDim);
+        user.setMinimumSize(credDim);
+        password.setPreferredSize(credDim);
+        password.setMinimumSize(credDim);
+        mode.setPreferredSize(modeDim);
+        mode.setMinimumSize(modeDim);
+        tls.setText(compactLogin ? "FTPS" : "启用 FTPS");
+        rememberPwd.setText(compactLogin ? "记密码" : "记住密码");
+        int strutW = compactLogin ? px(2) : (windows ? px(4) : px(8));
+        if (optionsStrut instanceof Box.Filler) {
+            ((Box.Filler) optionsStrut).changeShape(
+                    new Dimension(strutW, 0), new Dimension(strutW, 0), new Dimension(strutW, 0));
+        }
+        if (loginGrid != null) {
+            int hGap = tier >= 4 ? px(1) : (windows || compactLogin ? px(2) : px(4));
+            GridBagLayout gbl = (GridBagLayout) loginGrid.getLayout();
+            for (Component comp : loginGrid.getComponents()) {
+                GridBagConstraints c = gbl.getConstraints(comp);
+                c.insets = new Insets(px(3), hGap, px(3), hGap);
+                gbl.setConstraints(comp, c);
+            }
+            loginGrid.invalidate();
+            for (Container p = loginGrid.getParent(); p != null && p != ribbon; p = p.getParent()) {
+                p.invalidate();
+            }
+        }
+        for (JLabel gl : homeGroupLabels) {
+            gl.setVisible(!hideGroupTitles);
+        }
+        homePanel.invalidate();
+        homePanel.revalidate();
+        homePanel.repaint();
+    }
+
+    private void measureHomeTierWidths() {
+        for (int t = 0; t < homeTierWidths.length; t++) {
+            applyHomeTier(t);
+            homeTierWidths[t] = homePanel.getPreferredSize().width;
+        }
+        applyHomeTier(0);
+    }
+
+    private void updateRibbonResponsiveness(JButton[] viewBig, int viewFullWidth) {
+        if (applyingTier) return;
+        int availW = ribbon.getWidth();
+        if (availW <= 0) return;
+        applyingTier = true;
+        try {
+            int chosen = homeTierWidths.length - 1;
+            for (int t = 0; t < homeTierWidths.length; t++) {
+                if (homeTierWidths[t] <= availW) {
+                    chosen = t;
+                    break;
+                }
+            }
+            if (chosen != homeTier) {
+                applyHomeTier(chosen);
+                revalidate();
+            }
+            boolean compactView = availW < viewFullWidth;
+            for (JButton b : viewBig) {
+                b.setText(compactView ? "" : buttonLabels.get(b));
+            }
+            for (JLabel gl : viewGroupLabels) {
+                gl.setVisible(!compactView);
+            }
+            if (viewPanel != null) {
+                viewPanel.revalidate();
+                viewPanel.repaint();
+            }
+        } finally {
+            applyingTier = false;
+        }
+    }
+
+    /** 水平滚动条出现时自动将滚动条高度纳入首选高度，避免遮挡分组标题文字。 */
+    private static final class RibbonScrollPane extends JScrollPane {
+        RibbonScrollPane(Component view) {
+            super(view);
+            setBorder(BorderFactory.createEmptyBorder());
+            setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
+            setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
+            getViewport().setBackground(BAR);
+            getHorizontalScrollBar().setUnitIncrement(px(24));
+            getHorizontalScrollBar().addComponentListener(new ComponentAdapter() {
+                private void sync() {
+                    Container p = getParent();
+                    if (p != null) {
+                        p.revalidate();
+                        p.repaint();
+                    }
+                    if (p != null && p.getParent() != null) {
+                        p.getParent().revalidate();
+                        p.getParent().repaint();
+                    }
+                }
+                @Override public void componentShown(ComponentEvent e) { sync(); }
+                @Override public void componentHidden(ComponentEvent e) { sync(); }
+            });
+        }
+
+        @Override public Dimension getPreferredSize() {
+            Component view = getViewport().getView();
+            Dimension vp = view != null ? view.getPreferredSize() : new Dimension(0, px(95));
+            JScrollBar hsb = getHorizontalScrollBar();
+            int extraH = (hsb != null && hsb.isVisible()) ? hsb.getPreferredSize().height : 0;
+            return new Dimension(vp.width, vp.height + extraH);
+        }
     }
 
     private void selectTab(String tab) {
@@ -463,15 +684,50 @@ public class ClientGUI extends JFrame {
         }
     }
 
-    private JPanel group(String title, Component... items) {
+    private JPanel group(String title, List<JLabel> groupLabels, Component... items) {
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
         JPanel p = panel(new BorderLayout(), null);
         p.setBorder(BorderFactory.createMatteBorder(0, 0, 0, 1, RULE));
-        JPanel body = pad(row(items), 0, 7);
-        body.setPreferredSize(new Dimension(body.getPreferredSize().width, Math.max(px(76), body.getPreferredSize().height)));
+        JPanel body;
+        if (windows) {
+            // Windows 下使用不换行的横向 GridBagLayout，避免字体度量差异导致“连接”按钮折行或文本框被压缩。
+            JPanel line = panel(new GridBagLayout(), null);
+            for (int i = 0; i < items.length; i++) {
+                GridBagConstraints gc = new GridBagConstraints();
+                gc.gridx = i;
+                gc.gridy = 0;
+                gc.anchor = GridBagConstraints.CENTER;
+                line.add(items[i], gc);
+            }
+            body = pad(line, 0, 5);
+            int minH = px(76);
+            JPanel sized = new JPanel(new BorderLayout()) {
+                @Override public Dimension getPreferredSize() {
+                    Dimension d = super.getPreferredSize();
+                    return new Dimension(d.width, Math.max(minH, d.height));
+                }
+            };
+            sized.setOpaque(false);
+            sized.add(body, BorderLayout.CENTER);
+            body = sized;
+        } else {
+            JPanel line = pad(row(items), 0, 7);
+            int minH = px(76);
+            JPanel sized = new JPanel(new BorderLayout()) {
+                @Override public Dimension getPreferredSize() {
+                    Dimension d = line.getPreferredSize();
+                    return new Dimension(d.width, Math.max(minH, d.height));
+                }
+            };
+            sized.setOpaque(false);
+            sized.add(line, BorderLayout.CENTER);
+            body = sized;
+        }
         p.add(body);
         JLabel l = new JLabel(title, SwingConstants.CENTER);
         l.setFont(FONT.deriveFont(fontSize(12f)));
         l.setForeground(MUTED);
+        groupLabels.add(l);
         p.add(pad(l, 1, 0), BorderLayout.SOUTH);
         return p;
     }
@@ -564,9 +820,23 @@ public class ClientGUI extends JFrame {
         crumbs.add(button);
     }
 
-    private static String treeFolder(TreePath node) {
+    private Connection connectionOf(TreePath node) {
+        if (node == null || connections.isEmpty() || node.getPathCount() < 2) return null;
+        Object second = node.getPathComponent(1);
+        if (second instanceof DefaultMutableTreeNode) {
+            Object uo = ((DefaultMutableTreeNode) second).getUserObject();
+            if (uo instanceof Connection) return (Connection) uo;
+        }
+        return null;
+    }
+
+    private String treeFolder(TreePath node) {
+        if (node == null) return "/";
+        int start = connections.isEmpty() ? 1 : 2;
         String folder = "/";
-        for (int i = 1; i < node.getPathCount(); i++) folder = child(folder, node.getPathComponent(i).toString());
+        for (int i = start; i < node.getPathCount(); i++) {
+            folder = child(folder, node.getPathComponent(i).toString());
+        }
         return folder;
     }
 
@@ -578,10 +848,24 @@ public class ClientGUI extends JFrame {
             public Component getTreeCellRendererComponent(JTree t, Object v, boolean sel, boolean exp, boolean leaf, int r,
                     boolean focus) {
                 super.getTreeCellRendererComponent(t, v, sel, exp, leaf, r, focus);
-                Icon nodeIcon = icon(v == root ? NETWORK : FOLDER);
-                if (v != root && isCut(treeFolder(new TreePath(((DefaultMutableTreeNode)v).getPath())))) {
-                    nodeIcon = getCachedDisabledIcon(nodeIcon);
-                    setForeground(MUTED);
+                DefaultMutableTreeNode node = v instanceof DefaultMutableTreeNode ? (DefaultMutableTreeNode) v : null;
+                Object uo = node != null ? node.getUserObject() : null;
+                boolean isServerNode = (v == root) || (uo instanceof Connection);
+                Icon nodeIcon = icon(isServerNode ? NETWORK : FOLDER);
+                if (uo instanceof Connection) {
+                    Connection conn = (Connection) uo;
+                    setText(serverTitle(conn));
+                    setFont(conn == active ? FONT.deriveFont(Font.BOLD) : FONT);
+                } else {
+                    setFont(FONT);
+                    if (node != null && !isServerNode) {
+                        TreePath tp = new TreePath(node.getPath());
+                        Connection owner = connectionOf(tp);
+                        if (owner == active && isCut(treeFolder(tp))) {
+                            nodeIcon = getCachedDisabledIcon(nodeIcon);
+                            setForeground(MUTED);
+                        }
+                    }
                 }
                 setIcon(nodeIcon);
                 setDisabledIcon(getCachedDisabledIcon(nodeIcon));
@@ -597,12 +881,26 @@ public class ClientGUI extends JFrame {
                 if (!e.isPopupTrigger()) return;
                 TreePath node = tree.getPathForLocation(e.getX(), e.getY());
                 if (node == null) return;
+                Connection target = connectionOf(node);
                 String folder = treeFolder(node);
                 JPopupMenu menu = new JPopupMenu();
-                JMenuItem entry = item("粘贴", PASTE, () -> transfer(clipboard, folder));
-                entry.setEnabled(canPaste(folder));
-                if (!entry.isEnabled()) entry.setCursor(DragSource.DefaultMoveNoDrop);
-                menu.add(entry);
+                if (target != null && target != active) {
+                    JMenuItem switchItem = item("切换到 " + serverTitle(target), NETWORK, () -> {
+                        if (busy) return;
+                        if (!folder.equals(target.path)) {
+                            target.path = folder;
+                            target.index = -1;
+                        }
+                        activate(target);
+                    });
+                    switchItem.setEnabled(!busy);
+                    menu.add(switchItem);
+                } else {
+                    JMenuItem entry = item("粘贴", PASTE, () -> transfer(clipboard, folder));
+                    entry.setEnabled(canPaste(folder));
+                    if (!entry.isEnabled()) entry.setCursor(noDropCursor());
+                    menu.add(entry);
+                }
                 menu.show(tree, e.getX(), e.getY());
             }
             @Override public void mousePressed(MouseEvent e) { popup(e); }
@@ -611,27 +909,93 @@ public class ClientGUI extends JFrame {
         tree.addTreeSelectionListener(e -> {
             TreePath selected = tree.getSelectionPath();
             if (updatingTree || selected == null || busy || session == null) return;
-            navigate(treeFolder(selected), -1);
+            Connection target = connectionOf(selected);
+            String folder = treeFolder(selected);
+            if (target != null && target != active) {
+                if (!folder.equals(target.path)) {
+                    target.path = folder;
+                    target.index = -1;
+                }
+                activate(target);
+                return;
+            }
+            navigate(folder, -1);
         });
         return scroll(tree);
     }
 
     private void updateTree(FTPFile[] entries) {
-        updatingTree = true;
-        root.setUserObject(session == null ? "FTP 服务器" : endpoint());
-        DefaultMutableTreeNode current = folderNode(path, true);
-        current.removeAllChildren();
-        for (FTPFile f : entries) if (f.isDirectory()) current.add(new DefaultMutableTreeNode(f.getName()));
-        ((DefaultTreeModel)tree.getModel()).reload();
-        TreePath active = new TreePath(current.getPath());
-        tree.expandPath(active);
-        tree.setSelectionPath(active);
-        tree.scrollPathToVisible(active);
-        updatingTree = false;
+        List<FTPFile> dirs = new ArrayList<>();
+        for (FTPFile f : entries) if (f.isDirectory()) dirs.add(f);
+        syncTreeSelection(dirs);
     }
 
-    private DefaultMutableTreeNode folderNode(String folder, boolean createMissing) {
-        DefaultMutableTreeNode current = root;
+    private void syncTreeSelection(List<FTPFile> activeDirs) {
+        updatingTree = true;
+        try {
+            // 记录当前已展开的所有路径，避免重加载时收起其他服务器的目录树
+            Set<TreePath> expanded = new LinkedHashSet<>();
+            Enumeration<TreePath> ex = tree.getExpandedDescendants(new TreePath(root.getPath()));
+            if (ex != null) {
+                while (ex.hasMoreElements()) expanded.add(ex.nextElement());
+            }
+
+            if (connections.isEmpty()) {
+                root.removeAllChildren();
+                root.setUserObject("FTP 服务器");
+                tree.setRootVisible(true);
+                ((DefaultTreeModel) tree.getModel()).reload();
+                tree.setSelectionPath(new TreePath(root.getPath()));
+                return;
+            }
+
+            tree.setRootVisible(false);
+            // 同步根节点下的所有已连接服务器节点（保留各自已缓存的子目录）
+            for (int i = root.getChildCount() - 1; i >= 0; i--) {
+                DefaultMutableTreeNode childNode = (DefaultMutableTreeNode) root.getChildAt(i);
+                Object uo = childNode.getUserObject();
+                if (!(uo instanceof Connection) || !connections.contains(uo)) {
+                    root.remove(i);
+                }
+            }
+            for (int i = 0; i < connections.size(); i++) {
+                Connection c = connections.get(i);
+                if (c.treeNode.getParent() != root) {
+                    root.insert(c.treeNode, Math.min(i, root.getChildCount()));
+                }
+            }
+
+            DefaultMutableTreeNode currentNode = null;
+            if (active != null) {
+                currentNode = folderNode(active.treeNode, path, true);
+                if (!activeDirs.isEmpty() || currentNode.getChildCount() == 0) {
+                    currentNode.removeAllChildren();
+                    for (FTPFile f : activeDirs) {
+                        currentNode.add(new DefaultMutableTreeNode(f.getName()));
+                    }
+                }
+            }
+
+            ((DefaultTreeModel) tree.getModel()).reload();
+            for (TreePath tp : expanded) {
+                tree.expandPath(tp);
+            }
+            for (Connection c : connections) {
+                tree.expandPath(new TreePath(c.treeNode.getPath()));
+            }
+            if (currentNode != null) {
+                TreePath activePath = new TreePath(currentNode.getPath());
+                tree.expandPath(activePath);
+                tree.setSelectionPath(activePath);
+                tree.scrollPathToVisible(activePath);
+            }
+        } finally {
+            updatingTree = false;
+        }
+    }
+
+    private DefaultMutableTreeNode folderNode(DefaultMutableTreeNode base, String folder, boolean createMissing) {
+        DefaultMutableTreeNode current = base;
         for (String name : RemoteFiles.parts(folder)) {
             DefaultMutableTreeNode found = null;
             for (int i = 0; i < current.getChildCount(); i++)
@@ -693,10 +1057,10 @@ public class ClientGUI extends JFrame {
                     JButton b = menuButtons[i];
                     if (b == cut || b == create || b == copy) menu.addSeparator();
                     boolean into = b == paste && folder != null;
-                    JMenuItem item = item(b == refresh ? "刷新" : b.getText(), menuIcons[i],
+                    JMenuItem item = item(b == refresh ? "刷新" : buttonText(b), menuIcons[i],
                             into ? () -> transfer(clipboard, folder) : b::doClick);
                     item.setEnabled(into ? canPaste(folder) : b.isEnabled());
-                    if (!item.isEnabled()) item.setCursor(DragSource.DefaultMoveNoDrop);
+                    if (!item.isEnabled()) item.setCursor(noDropCursor());
                     menu.add(item);
                 }
                 menu.show(table, e.getX(), e.getY());
@@ -886,7 +1250,8 @@ public class ClientGUI extends JFrame {
         boolean online = session != null, ready = online && !busy;
         for (JComponent c : new JComponent[] {user, password, host, port, tls, mode, rememberPwd}) c.setEnabled(!online && !busy);
         connect.setEnabled(!busy);
-        connect.setText(online ? "断开连接" : "连接");
+        connectLabel = online ? "断开连接" : "连接";
+        syncConnectButton();
         boolean canWrite = ready && session.canWrite();
         boolean canManageDirs = ready && session.canManageDirs();
         for (JComponent c : new JComponent[] {tree, filter, refresh, copy}) c.setEnabled(ready);
@@ -908,7 +1273,7 @@ public class ClientGUI extends JFrame {
         download.setEnabled(ready && !list.isEmpty() && !hasDirSelected);
         delete.setEnabled(ready && !list.isEmpty() && canWrite && (!hasDirSelected || canManageDirs));
         for (JButton button : new JButton[]{cut, copyFiles, paste, rename, create, delete, upload}) {
-            if (!button.isEnabled()) button.setCursor(DragSource.DefaultMoveNoDrop);
+            if (!button.isEnabled()) button.setCursor(noDropCursor());
         }
         empty.setVisible(table.getRowCount() == 0);
         crumbs.setCursor(Cursor.getPredefinedCursor(ready ? Cursor.TEXT_CURSOR : Cursor.DEFAULT_CURSOR));
@@ -959,11 +1324,9 @@ public class ClientGUI extends JFrame {
                 TraySupport.MenuEntry.action("显示主窗口", NETWORK, true, true, tray::restoreWindow),
                 TraySupport.MenuEntry.action("最小化到系统托盘", MINIMIZE_TRAY, isVisible(), this::minimizeToTray),
                 TraySupport.MenuEntry.separator(),
-                TraySupport.MenuEntry.action(connect.getText(), NETWORK, connect.isEnabled(), () -> {
-                    if (session == null && (host.getText().trim().isEmpty() || user.getText().trim().isEmpty())) {
-                        ensureVisibleSync();
-                    }
-                    connect.doClick();
+                TraySupport.MenuEntry.action("新建连接…", NETWORK, !busy, () -> {
+                    ensureVisibleSync();
+                    newConnection();
                 }),
                 TraySupport.MenuEntry.action("刷新目录", REFRESH, refresh.isEnabled(), refresh::doClick),
                 TraySupport.MenuEntry.action("上传文件…", UPLOAD, upload.isEnabled(), () -> {
@@ -1528,6 +1891,22 @@ public class ClientGUI extends JFrame {
     private static final DataFlavor LOCAL_FILES = new DataFlavor(
             DataFlavor.javaJVMLocalObjectMimeType + ";class=java.lang.Object", "FTP 文件");
     private FileTransfer dragMove, dragCopy;
+    private volatile boolean dragTargetValid, dragIsCopy;
+    private final java.awt.dnd.DragSourceAdapter dragCursorUpdater = new java.awt.dnd.DragSourceAdapter() {
+        private void apply(java.awt.dnd.DragSourceDragEvent e) {
+            if (dragMove == null) return;
+            e.getDragSourceContext().setCursor(dragTargetValid ? dragCursor(dragIsCopy) : noDropCursor());
+        }
+        @Override public void dragEnter(java.awt.dnd.DragSourceDragEvent e) { apply(e); }
+        @Override public void dragOver(java.awt.dnd.DragSourceDragEvent e) { apply(e); }
+        @Override public void dropActionChanged(java.awt.dnd.DragSourceDragEvent e) { apply(e); }
+        @Override public void dragMouseMoved(java.awt.dnd.DragSourceDragEvent e) { apply(e); }
+        @Override public void dragExit(java.awt.dnd.DragSourceEvent e) {
+            if (dragMove == null) return;
+            dragTargetValid = false;
+            e.getDragSourceContext().setCursor(noDropCursor());
+        }
+    };
 
     private final class Drops extends TransferHandler {
         private final String crumb;
@@ -1557,6 +1936,8 @@ public class ClientGUI extends JFrame {
 
         @Override protected void exportDone(JComponent source, Transferable data, int action) {
             dragMove = dragCopy = null;
+            dragTargetValid = false;
+            dragIsCopy = false;
         }
 
         private String destination(TransferSupport drop) {
@@ -1565,18 +1946,28 @@ public class ClientGUI extends JFrame {
             }
             if (drop.getComponent() == tree) {
                 TreePath node = ((JTree.DropLocation)drop.getDropLocation()).getPath();
-                return node == null ? null : treeFolder(node);
+                if (node == null || connectionOf(node) != active) return null;
+                return treeFolder(node);
             }
             return drop.getComponent() == up ? parentOf(path) : crumb;
         }
 
         @Override public boolean canImport(TransferSupport drop) {
-            if (!drop.isDrop() || dragMove == null || busy || !drop.isDataFlavorSupported(LOCAL_FILES)) return false;
+            if (!drop.isDrop() || dragMove == null || busy || !drop.isDataFlavorSupported(LOCAL_FILES)) {
+                dragTargetValid = false;
+                return false;
+            }
             int action = drop.getUserDropAction();
-            if (action != MOVE && action != COPY) return false;
+            if (action != MOVE && action != COPY) {
+                dragTargetValid = false;
+                return false;
+            }
             String folder = destination(drop);
             FileTransfer files = action == MOVE ? dragMove : dragCopy;
-            return folder != null && files.allowed(session) && files.accepts(folder);
+            boolean ok = folder != null && files.allowed(session) && files.accepts(folder);
+            dragTargetValid = ok;
+            dragIsCopy = (action == COPY);
+            return ok;
         }
 
         @Override public boolean importData(TransferSupport drop) {

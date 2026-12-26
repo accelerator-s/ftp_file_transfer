@@ -311,7 +311,7 @@ public final class WinTheme {
             comboBox.setOpaque(false);
             comboBox.setBorder(new BorderUIResource.EmptyBorderUIResource(1, 1, 1, 1));
             if (!comboBox.isEditable()) {
-                comboBox.setCursor(Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR));
+                handCursor(comboBox);
             }
         }
 

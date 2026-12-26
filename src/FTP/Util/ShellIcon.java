@@ -7,7 +7,7 @@ import java.awt.image.BufferedImage;
 
 /** 以 32 个逻辑像素为基准绘制，随桌面缩放。 */
 public enum ShellIcon {
-    FOLDER, NEW_FOLDER, FILE, IMAGE, ARCHIVE, TEXT, PDF, WORD, EXCEL, POWERPOINT, MARKDOWN, CODE, SERVER, COMPUTER, SITE, NETWORK,
+    FOLDER, NEW_FOLDER, FILE, IMAGE, ARCHIVE, TEXT, PDF, WORD, EXCEL, POWERPOINT, MARKDOWN, CODE, SERVER, SERVER_LEGACY, COMPUTER, SITE, NETWORK,
     USER, USERS, ADD_USER, SETTINGS, LOG, LOCK, UPLOAD, DOWNLOAD, DELETE, RENAME, COPY, CUT, PASTE,
     BACK, FORWARD, UP, NEXT, REFRESH, FIND, START, STOP, PIN, MINIMIZE_TRAY, CHECK, CLOSE, LIST, PROPERTIES,
     TRAY_CLIENT, TRAY_SERVER, TRAY_SERVER_STOPPED;
@@ -49,7 +49,9 @@ public enum ShellIcon {
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
         g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
-        if (this == TRAY_SERVER) {
+        if (this == SERVER) {
+            SvgTrayVector.paintServerPlain(g2, targetSize);
+        } else if (this == TRAY_SERVER) {
             SvgTrayVector.paintServer(g2, targetSize, true);
         } else if (this == TRAY_SERVER_STOPPED) {
             SvgTrayVector.paintServer(g2, targetSize, false);
@@ -224,7 +226,7 @@ public enum ShellIcon {
                     SITE.draw(g);
                 }
                 break;
-            case SERVER:
+            case SERVER_LEGACY:
                 gradient(g, 0xa2b6c4, 0x526476, 1, 29);
                 g.fillRoundRect(4, 1, 21, 30, 3, 3);
                 for (int y = 5; y <= 22; y += 8) {

@@ -84,14 +84,7 @@ jobs:
           java-version: "21"
           cache: maven
 
-      - name: Ensure 7-Zip is installed
-        shell: pwsh
-        run: |
-          if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files\7-Zip\7z.exe")) {
-            choco install 7zip -y --no-progress
-          }
-
-      - name: Package portable EXEs (${{ matrix.label }})
+      - name: Package portable ZIPs (${{ matrix.label }})
         shell: pwsh
         run: ./packaging/package-windows.ps1 -Arch "${{ matrix.arch }}"
 
@@ -139,9 +132,9 @@ jobs:
             客户端（`client`）与服务端（`server`）分别独立打包，且无需额外安装 JDK/JRE。
 
             ### Windows（免安装便携版）
-            - `*-windows-x64-portable.exe`（64 位 Intel/AMD）
-            - `*-windows-arm64-portable.exe`（ARM64）
-            - 双击即可直接运行，无需安装；数据自动保存在 `%LOCALAPPDATA%\ftp_file_transfer`。
+            - `*-windows-x64-portable.zip`（64 位 Intel/AMD）
+            - `*-windows-arm64-portable.zip`（ARM64）
+            - 解压后双击 `FTPClient\FTPClient.exe`（或 `FTPServer\FTPServer.exe`）即可直接运行，无需安装、无自解压进度条；数据自动保存在 `%LOCALAPPDATA%\ftp_file_transfer`。
             - 如出现 SmartScreen 提示，点击 **更多信息 → 仍要运行**。
 
             ### Linux（需要安装）

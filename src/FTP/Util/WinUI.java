@@ -274,20 +274,18 @@ public final class WinUI {
     private static void install() {
         JComponent.setDefaultLocale(Locale.SIMPLIFIED_CHINESE);
         try {
-            if (System.getProperty("os.name", "").startsWith("Windows")) {
-                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-            } else {
-                UIManager.setLookAndFeel(new javax.swing.plaf.metal.MetalLookAndFeel() {
-                    @Override public Icon getDisabledIcon(JComponent component, Icon icon) {
-                        Icon disabled = getCachedDisabledIcon(icon);
-                        return disabled != null ? disabled : super.getDisabledIcon(component, icon);
-                    }
-                    @Override public Icon getDisabledSelectedIcon(JComponent component, Icon icon) {
-                        Icon disabled = getCachedDisabledIcon(icon);
-                        return disabled != null ? disabled : super.getDisabledSelectedIcon(component, icon);
-                    }
-                });
-            }
+            // Windows 也复用自定义 MetalLookAndFeel + WinTheme：统一与 Ubuntu 一致的扁平控件样式，
+            // 并确保所有控件（包括 JLabel/JMenuItem 等）在 HiDPI 下通过 getDisabledIcon 保持逻辑尺寸不溢出。
+            UIManager.setLookAndFeel(new javax.swing.plaf.metal.MetalLookAndFeel() {
+                @Override public Icon getDisabledIcon(JComponent component, Icon icon) {
+                    Icon disabled = getCachedDisabledIcon(icon);
+                    return disabled != null ? disabled : super.getDisabledIcon(component, icon);
+                }
+                @Override public Icon getDisabledSelectedIcon(JComponent component, Icon icon) {
+                    Icon disabled = getCachedDisabledIcon(icon);
+                    return disabled != null ? disabled : super.getDisabledSelectedIcon(component, icon);
+                }
+            });
         } catch (Exception ignored) { /* 保留当前外观 */ }
         uiScale = computeResidualScale();
         FONT = chooseFont(Math.max(12, px(13)));
@@ -366,6 +364,9 @@ public final class WinUI {
             if (b.getBorder() == null || b.getBorder() instanceof UIResource) {
                 b.setBorder(new BorderUIResource.EmptyBorderUIResource(px(4), px(14), px(4), px(14)));
             }
+            if (b.isContentAreaFilled()) {
+                handCursor(b);
+            }
         }
 
         @Override
@@ -435,10 +436,103 @@ public final class WinUI {
         f.setResizable(true);
         f.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         f.setIconImages(windowIcons(icon));
+        bindWindowMemory(f, f.getClass().getName(), px(width), px(height), px(minWidth), px(530));
+    }
+
+    /** 跨平台记忆并恢复窗口大小、位置与最大化状态（使用 Java Preferences 持久化）。 */
+    public static void bindWindowMemory(JFrame f, String prefKey, int defaultW, int defaultH, int minW, int minH) {
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        f.setMinimumSize(new Dimension(Math.min(screen.width, px(minWidth)), Math.min(screen.height, px(530))));
-        f.setSize(Math.min(screen.width, px(width)), Math.min(screen.height - px(30), px(height)));
-        f.setLocationRelativeTo(null);
+        int effMinW = Math.min(screen.width, minW);
+        int effMinH = Math.min(screen.height, minH);
+        f.setMinimumSize(new Dimension(effMinW, effMinH));
+
+        Preferences prefs = Preferences.userNodeForPackage(WinUI.class);
+        String prefix = "win." + prefKey.replaceAll("[^A-Za-z0-9._-]", "_") + ".";
+        int savedW = prefs.getInt(prefix + "w", -1);
+        int savedH = prefs.getInt(prefix + "h", -1);
+        boolean hasPos = prefs.getBoolean(prefix + "hasPos", false);
+        int savedX = prefs.getInt(prefix + "x", 0);
+        int savedY = prefs.getInt(prefix + "y", 0);
+        boolean savedMax = prefs.getBoolean(prefix + "max", false);
+
+        int w = (savedW > 0 ? savedW : defaultW);
+        int h = (savedH > 0 ? savedH : Math.min(screen.height - px(30), defaultH));
+        w = Math.max(effMinW, Math.min(screen.width, w));
+        h = Math.max(effMinH, Math.min(screen.height, h));
+        f.setSize(w, h);
+
+        boolean placed = false;
+        if (hasPos) {
+            Rectangle titleProbe = new Rectangle(savedX, savedY, Math.min(w, px(120)), px(40));
+            if (isRectVisibleOnAnyScreen(titleProbe)) {
+                f.setLocation(savedX, savedY);
+                placed = true;
+            }
+        }
+        if (!placed) {
+            f.setLocationRelativeTo(null);
+        }
+        if (savedMax) {
+            f.setExtendedState(f.getExtendedState() | Frame.MAXIMIZED_BOTH);
+        }
+
+        final Rectangle normalBounds = new Rectangle(f.getBounds());
+        final Runnable saveNow = () -> {
+            try {
+                boolean isMax = (f.getExtendedState() & Frame.MAXIMIZED_BOTH) != 0;
+                if (!isMax && (f.getExtendedState() & Frame.ICONIFIED) == 0
+                        && f.getWidth() >= effMinW && f.getHeight() >= effMinH) {
+                    normalBounds.setBounds(f.getBounds());
+                }
+                if (normalBounds.width >= 100 && normalBounds.height >= 100) {
+                    prefs.putInt(prefix + "w", normalBounds.width);
+                    prefs.putInt(prefix + "h", normalBounds.height);
+                    prefs.putInt(prefix + "x", normalBounds.x);
+                    prefs.putInt(prefix + "y", normalBounds.y);
+                    prefs.putBoolean(prefix + "hasPos", true);
+                }
+                prefs.putBoolean(prefix + "max", isMax);
+                prefs.flush();
+            } catch (Exception ignored) {}
+        };
+        final javax.swing.Timer debounce = new javax.swing.Timer(300, e -> saveNow.run());
+        debounce.setRepeats(false);
+
+        f.addComponentListener(new ComponentAdapter() {
+            private void capture() {
+                if (!f.isShowing()) return;
+                int st = f.getExtendedState();
+                if ((st & Frame.MAXIMIZED_BOTH) == 0 && (st & Frame.ICONIFIED) == 0
+                        && f.getWidth() >= effMinW && f.getHeight() >= effMinH) {
+                    normalBounds.setBounds(f.getBounds());
+                }
+                debounce.restart();
+            }
+            @Override public void componentResized(ComponentEvent e) { capture(); }
+            @Override public void componentMoved(ComponentEvent e) { capture(); }
+        });
+        f.addWindowStateListener(e -> debounce.restart());
+        f.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent e) {
+                debounce.stop();
+                saveNow.run();
+            }
+            @Override public void windowClosed(WindowEvent e) {
+                debounce.stop();
+                saveNow.run();
+            }
+        });
+    }
+
+    private static boolean isRectVisibleOnAnyScreen(Rectangle probe) {
+        try {
+            GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+            for (GraphicsDevice gd : ge.getScreenDevices()) {
+                Rectangle bounds = gd.getDefaultConfiguration().getBounds();
+                if (bounds.intersects(probe)) return true;
+            }
+        } catch (Exception ignored) {}
+        return false;
     }
 
     public static JPanel panel(LayoutManager layout, Color c) {
@@ -471,6 +565,103 @@ public final class WinUI {
     public static <T extends JComponent> T pad(T c, int v, int h) {
         c.setBorder(new EmptyBorder(px(v), px(h), px(v), px(h)));
         return c;
+    }
+
+    private static Cursor cachedNoDropCursor;
+    private static Cursor cachedMoveDragCursor;
+    private static Cursor cachedCopyDragCursor;
+
+    /** 跨平台抗锯齿矢量“禁止”光标，避免 JDK 默认 DragSource XOR 位图在高分屏下出现白色噪点。 */
+    public static Cursor noDropCursor() {
+        if (cachedNoDropCursor != null) return cachedNoDropCursor;
+        cachedNoDropCursor = buildVectorCursor("ftp-no-drop", 28, (g, s) -> {
+            double c = s / 2.0;
+            double r = s * 0.34;
+            g.setColor(Color.WHITE);
+            g.fill(new java.awt.geom.Ellipse2D.Double(c - r - 1.5, c - r - 1.5, (r + 1.5) * 2, (r + 1.5) * 2));
+            g.setColor(new Color(0xdc2626));
+            g.setStroke(new BasicStroke((float) Math.max(2.0, s * 0.11), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(new java.awt.geom.Ellipse2D.Double(c - r, c - r, r * 2, r * 2));
+            double off = r * 0.68;
+            g.draw(new java.awt.geom.Line2D.Double(c - off, c - off, c + off, c + off));
+        }, 0.5, 0.5, Cursor.DEFAULT_CURSOR);
+        return cachedNoDropCursor;
+    }
+
+    /** 跨平台抗锯齿矢量拖拽光标（移动 / 复制），避免 JDK 默认 XOR 位图在 Windows 下发白起噪点。 */
+    public static Cursor dragCursor(boolean copy) {
+        if (copy && cachedCopyDragCursor != null) return cachedCopyDragCursor;
+        if (!copy && cachedMoveDragCursor != null) return cachedMoveDragCursor;
+        Cursor cur = buildVectorCursor(copy ? "ftp-drag-copy" : "ftp-drag-move", 32, (g, s) -> {
+            java.awt.geom.Path2D arrow = new java.awt.geom.Path2D.Double();
+            arrow.moveTo(s * 0.16, s * 0.08);
+            arrow.lineTo(s * 0.16, s * 0.64);
+            arrow.lineTo(s * 0.31, s * 0.50);
+            arrow.lineTo(s * 0.41, s * 0.72);
+            arrow.lineTo(s * 0.49, s * 0.68);
+            arrow.lineTo(s * 0.39, s * 0.47);
+            arrow.lineTo(s * 0.58, s * 0.47);
+            arrow.closePath();
+            g.setColor(Color.WHITE);
+            g.setStroke(new BasicStroke((float) Math.max(2.2, s * 0.10), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.draw(arrow);
+            g.setColor(new Color(0x1f2937));
+            g.fill(arrow);
+
+            // 右下角清晰矢量徽章：复制为绿色加号圆，移动为蓝色小文件角标
+            double bx = s * 0.68, by = s * 0.68, br = s * 0.21;
+            g.setColor(Color.WHITE);
+            g.fill(new java.awt.geom.Ellipse2D.Double(bx - br - 1.2, by - br - 1.2, (br + 1.2) * 2, (br + 1.2) * 2));
+            g.setColor(copy ? new Color(0x16a34a) : BLUE);
+            g.fill(new java.awt.geom.Ellipse2D.Double(bx - br, by - br, br * 2, br * 2));
+            g.setColor(Color.WHITE);
+            g.setStroke(new BasicStroke((float) Math.max(1.5, s * 0.068), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            if (copy) {
+                double d = br * 0.52;
+                g.draw(new java.awt.geom.Line2D.Double(bx - d, by, bx + d, by));
+                g.draw(new java.awt.geom.Line2D.Double(bx, by - d, bx, by + d));
+            } else {
+                double d = br * 0.48;
+                g.draw(new java.awt.geom.Line2D.Double(bx - d, by, bx + d, by));
+                g.draw(new java.awt.geom.Line2D.Double(bx + d * 0.2, by - d * 0.72, bx + d, by));
+                g.draw(new java.awt.geom.Line2D.Double(bx + d * 0.2, by + d * 0.72, bx + d, by));
+            }
+        }, 0.16, 0.08, copy ? Cursor.HAND_CURSOR : Cursor.MOVE_CURSOR);
+        if (copy) cachedCopyDragCursor = cur;
+        else cachedMoveDragCursor = cur;
+        return cur;
+    }
+
+    @FunctionalInterface
+    private interface CursorPainter {
+        void paint(Graphics2D g, int size);
+    }
+
+    private static Cursor buildVectorCursor(String name, int preferredSize, CursorPainter painter,
+                                            double hotXRatio, double hotYRatio, int fallbackType) {
+        try {
+            Toolkit tk = Toolkit.getDefaultToolkit();
+            Dimension best = tk.getBestCursorSize(preferredSize, preferredSize);
+            if (best.width <= 0 || best.height <= 0) {
+                return Cursor.getPredefinedCursor(fallbackType);
+            }
+            int cw = best.width;
+            int ch = best.height;
+            int s = Math.min(cw, ch);
+            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(
+                    cw, ch, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+            painter.paint(g, s);
+            g.dispose();
+            int hx = Math.max(0, Math.min(cw - 1, (int) Math.round(s * hotXRatio)));
+            int hy = Math.max(0, Math.min(ch - 1, (int) Math.round(s * hotYRatio)));
+            return tk.createCustomCursor(img, new Point(hx, hy), name);
+        } catch (Exception ignored) {
+            return Cursor.getPredefinedCursor(fallbackType);
+        }
     }
 
     /** 为可点击控件统一绑定手型指针，并在禁用时自动恢复默认指针。 */
@@ -920,7 +1111,7 @@ public final class WinUI {
 
     public static JButton dialogButton(String text, Runnable action) {
         JButton b = new JButton(text);
-        b.setCursor(Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR));
+        handCursor(b);
         b.setPreferredSize(new Dimension(Math.max(px(86), b.getPreferredSize().width + px(8)), px(28)));
         b.addActionListener(e -> {
             ButtonModel m = b.getModel();

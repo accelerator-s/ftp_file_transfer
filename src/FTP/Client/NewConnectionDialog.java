@@ -7,7 +7,7 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.Arrays;
 
-import static FTP.Util.ShellIcon.SERVER;
+import static FTP.Util.ShellIcon.SERVER_LEGACY;
 import static FTP.Util.WinUI.*;
 
 /** 新建 FTP/FTPS 连接配置对话框，遵循统一的 Windows 10 主题外观。 */
@@ -94,7 +94,7 @@ final class NewConnectionDialog extends JDialog {
                 });
             }
         });
-        styleDialog(this, SERVER, 440, 325);
+        styleDialog(this, SERVER_LEGACY, 440, 325);
     }
 
     private static void addFormRow(JPanel form, int row, String labelText, Component control) {

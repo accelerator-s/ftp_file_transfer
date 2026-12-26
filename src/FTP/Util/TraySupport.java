@@ -501,7 +501,20 @@ public final class TraySupport {
     private static Image renderTrayImage(ShellIcon icon, SystemTray tray) {
         Dimension traySize = tray.getTrayIconSize();
         int base = Math.max(16, Math.max(traySize.width, traySize.height));
-        if (!MAC && !WINDOWS) {
+        if (WINDOWS) {
+            // OpenJDK WTrayIconPeer.updateNativeImage 会创建 clipScale(16, scale) 的位图并以默认最近邻模式缩放绘制，
+            // 直接按系统托盘实际物理像素渲染矢量图可实现 1:1 无损拷贝，避免缩小锯齿与发虚。
+            double scale = 1.0;
+            try {
+                GraphicsConfiguration gc = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                        .getDefaultScreenDevice().getDefaultConfiguration();
+                scale = Math.max(gc.getDefaultTransform().getScaleX(), gc.getDefaultTransform().getScaleY());
+                if (scale <= 0) scale = 1.0;
+            } catch (Exception ignored) {}
+            int physSize = Math.max(16, Math.min(128, (int) Math.round(16.0 * scale)));
+            return icon.iconImage(physSize);
+        }
+        if (!MAC) {
             int linuxSize = isGnomeDesktop() ? 16 : Math.min(24, base);
             return icon.iconImage(linuxSize);
         }
