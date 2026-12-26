@@ -69,12 +69,9 @@ final class ServerSetupWizard {
             gc.gridy = i;
             box.add(rows[i], gc);
         }
-        JPanel holder = panel(new BorderLayout(), PAPER);
-        holder.setBorder(new EmptyBorder(px(14), px(18), px(8), px(18)));
-        holder.add(box, BorderLayout.NORTH);
-        JScrollPane sc = scroll(holder);
+        box.setBorder(new EmptyBorder(px(14), px(18), px(8), px(18)));
+        JScrollPane sc = scrollFitWidth(box);
         sc.setBorder(BorderFactory.createEmptyBorder());
-        sc.getViewport().setBackground(PAPER);
         JPanel wrap = panel(new BorderLayout(), PAPER);
         wrap.add(sc, BorderLayout.CENTER);
         return wrap;
@@ -94,7 +91,7 @@ final class ServerSetupWizard {
     }
 
     private static JSpinner sizedSpin(JSpinner sp, int width) {
-        Dimension d = new Dimension(px(width), px(25));
+        Dimension d = new Dimension(px(width), px(28));
         sp.setPreferredSize(d);
         sp.setMinimumSize(d);
         sp.setMaximumSize(d);
@@ -120,7 +117,7 @@ final class ServerSetupWizard {
         JComboBox<String> bindCombo = SiteSettings.createBindCombo(base.getBindAddress());
         bindCombo.setCursor(Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR));
         JSpinner portSpin = spinner(base.getControlPort(), 1, 65535, 1);
-        portSpin.setPreferredSize(new Dimension(px(120), px(25)));
+        portSpin.setPreferredSize(new Dimension(px(120), px(28)));
         JPanel portWrap = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         portWrap.add(portSpin);
         JLabel portDefault = note("  默认 2121");
@@ -467,7 +464,7 @@ final class ServerSetupWizard {
                 next.setPasswordPolicyEnabled(pwPolicyBox.isSelected());
                 next.setMaxUploadMb(spinnerValue(maxUploadSpin));
                 next.setMaxTransferKbps(spinnerValue(maxSpeedSpin));
-                next.setIpFilterEnabled(base.isIpFilterEnabled());
+                next.setIpFilterMode(base.getIpFilterMode());
                 next.setIpAllowlist(base.getIpAllowlist());
                 next.setIpBlocklist(base.getIpBlocklist());
 

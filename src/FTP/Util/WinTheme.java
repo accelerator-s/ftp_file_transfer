@@ -328,6 +328,19 @@ public final class WinTheme {
         }
 
         @Override
+        protected ComboBoxEditor createEditor() {
+            ComboBoxEditor ce = super.createEditor();
+            Component comp = ce.getEditorComponent();
+            if (comp instanceof JTextField) {
+                JTextField tf = (JTextField) comp;
+                tf.setBorder(new javax.swing.border.EmptyBorder(
+                        textTopPad(px(3)), px(6), textBottomPad(px(3)), px(4)));
+                tf.setOpaque(true);
+            }
+            return ce;
+        }
+
+        @Override
         protected JButton createArrowButton() {
             JButton btn = new JButton() {
                 @Override protected void paintComponent(Graphics g) {
@@ -977,11 +990,11 @@ public final class WinTheme {
                     Dimension ed = spinner.getEditor() != null ? spinner.getEditor().getPreferredSize() : new Dimension(px(64), px(22));
                     Insets in = parent.getInsets();
                     int bw = px(20);
-                    return new Dimension(ed.width + bw + in.left + in.right, Math.max(px(26), ed.height + in.top + in.bottom));
+                    return new Dimension(ed.width + bw + in.left + in.right, Math.max(px(28), ed.height + in.top + in.bottom));
                 }
                 @Override public Dimension minimumLayoutSize(Container parent) {
                     Dimension d = preferredLayoutSize(parent);
-                    return new Dimension(Math.min(d.width, px(76)), Math.max(px(26), d.height));
+                    return new Dimension(Math.min(d.width, px(76)), Math.max(px(28), d.height));
                 }
                 @Override public void layoutContainer(Container parent) {
                     Insets in = parent.getInsets();
@@ -1026,7 +1039,7 @@ public final class WinTheme {
             editor.setOpaque(false);
             if (editor instanceof JSpinner.DefaultEditor) {
                 JFormattedTextField tf = ((JSpinner.DefaultEditor) editor).getTextField();
-                tf.setBorder(new javax.swing.border.EmptyBorder(textTopPad(px(2)), px(7), textBottomPad(px(2)), px(4)));
+                tf.setBorder(new javax.swing.border.EmptyBorder(textTopPad(px(3)), px(7), textBottomPad(px(3)), px(4)));
                 tf.setOpaque(true);
                 tf.setBackground(spinner.isEnabled() ? PAPER : DISABLED_BG);
                 tf.setForeground(spinner.isEnabled() ? TEXT_COLOR : MUTED);

@@ -8,7 +8,7 @@ public final class AppInfo {
     public static final String NAME = "FTP文件传输助手";
     public static final String AUTHOR = "github@accelerator-s";
     /** 仅在未打包运行（无法读取 JAR Manifest 的 Implementation-Version）时使用。 */
-    private static final String DEFAULT_VERSION = "1.0.0";
+    private static final String DEFAULT_VERSION = "1.3.0";
     public static final String VERSION = resolveVersion();
 
     private AppInfo() {}

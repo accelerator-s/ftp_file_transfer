@@ -73,8 +73,7 @@ public class FtpServer {
                     closeQuietly(client);
                     continue;
                 }
-                if (config.isIpFilterEnabled() &&
-                        !SecurityUtil.isIpAllowed(clientIp, config.getIpAllowlist(), config.getIpBlocklist())) {
+                if (!config.allows(clientIp)) {
                     reject(client, "421 当前地址被拒绝访问。\r\n");
                     FileLogger.logAudit("-", clientIp, "IP_DENIED", "CONNECT");
                     continue;
@@ -96,7 +95,8 @@ public class FtpServer {
                     FileLogger.logConnection(clientIp);
                     pool.execute(() -> {
                         try {
-                            if (!stopping) handler.run();
+                            // 入队时名单可能刚好改变，注册后再检查一次。
+                            if (!stopping && !handler.isClosed() && config.allows(clientIp)) handler.run();
                         } finally {
                             handler.close();
                             clients.remove(handler);
@@ -158,8 +158,32 @@ public class FtpServer {
         } catch (IOException ignored) {}
     }
 
+    List<FtpClientHandler> currentClients() {
+        List<FtpClientHandler> result = new ArrayList<>(clients);
+        result.removeIf(FtpClientHandler::isClosed);
+        result.sort(Comparator.comparingLong(FtpClientHandler::connectedAt)
+                .thenComparingInt(FtpClientHandler::clientPort));
+        return result;
+    }
+
+    boolean kick(FtpClientHandler client) {
+        if (!clients.contains(client) || client.isClosed()) return false;
+        client.close();
+        FileLogger.logAudit(client.getCurrentUsername(), client.getClientAddress(), "KICK",
+                "port=" + client.clientPort());
+        return true;
+    }
+
+    int enforceIpRules(ServerConfig config) {
+        int disconnected = 0;
+        for (FtpClientHandler client : currentClients()) {
+            if (!config.allows(client.getClientAddress()) && kick(client)) disconnected++;
+        }
+        return disconnected;
+    }
+
     public int connections() {
-        return clients.size();
+        return (int) clients.stream().filter(client -> !client.isClosed()).count();
     }
 
     public void stop() {

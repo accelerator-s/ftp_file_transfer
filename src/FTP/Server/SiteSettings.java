@@ -1,7 +1,6 @@
 package FTP.Server;
 
 import FTP.Util.AppPaths;
-import FTP.Util.SecurityUtil;
 import FTP.Util.Util;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -109,7 +108,7 @@ final class SiteSettings {
 
     static JPanel withHint(Component control, String hintText) {
         if (control instanceof JSpinner) {
-            control.setPreferredSize(new Dimension(px(116), px(25)));
+            control.setPreferredSize(new Dimension(px(116), px(28)));
         }
         JPanel p = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         p.add(control);
@@ -142,11 +141,7 @@ final class SiteSettings {
 
     private static JPanel page(JTabbedPane pages, String title) {
         JPanel p = pad(panel(new GridLayout(0, 1, 0, px(7)), PAPER), 12, 16);
-        JPanel holder = panel(new BorderLayout(), PAPER);
-        holder.add(p, BorderLayout.NORTH);
-        JScrollPane sc = scroll(holder);
-        sc.getViewport().setBackground(PAPER);
-        pages.addTab(title, sc);
+        pages.addTab(title, scrollFitWidth(p));
         return p;
     }
 
@@ -211,11 +206,7 @@ final class SiteSettings {
         gc.insets = new Insets(0, 0, 0, 0);
         basic.add(fileRow, gc);
 
-        JPanel basicHolder = panel(new BorderLayout(), PAPER);
-        basicHolder.add(basic, BorderLayout.NORTH);
-        JScrollPane basicScroll = scroll(basicHolder);
-        basicScroll.getViewport().setBackground(PAPER);
-        pages.addTab("基本设置", basicScroll);
+        pages.addTab("基本设置", scrollFitWidth(basic));
 
         // --- 连接 ---
         JSpinner maxConnSpin = spinner(current.getMaxConnections(), 1, 10000, 1);
@@ -228,8 +219,8 @@ final class SiteSettings {
         passiveRangeBox.setOpaque(false);
         JSpinner passiveMinSpin = spinner(hasPassiveRange ? current.getPassivePortMin() : 51000, 1, 65535, 1);
         JSpinner passiveMaxSpin = spinner(hasPassiveRange ? current.getPassivePortMax() : 51020, 1, 65535, 1);
-        passiveMinSpin.setPreferredSize(new Dimension(px(108), px(25)));
-        passiveMaxSpin.setPreferredSize(new Dimension(px(108), px(25)));
+        passiveMinSpin.setPreferredSize(new Dimension(px(108), px(28)));
+        passiveMaxSpin.setPreferredSize(new Dimension(px(108), px(28)));
         JPanel rangePanel = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         rangePanel.add(passiveMinSpin);
         rangePanel.add(new JLabel("  –  "));
@@ -315,23 +306,30 @@ final class SiteSettings {
         JSpinner maxUploadSpin = spinner(current.getMaxUploadMb(), 0, 102400, 10);
         JSpinner maxSpeedSpin = spinner(current.getMaxTransferKbps(), 0, 1048576, 64);
 
-        JCheckBox ipFilterBox = new JCheckBox("启用 IP 黑白名单", current.isIpFilterEnabled());
+        JCheckBox allowFilterBox = new JCheckBox("启用白名单", current.isIpAllowlistEnabled());
+        JCheckBox blockFilterBox = new JCheckBox("启用黑名单", current.isIpBlocklistEnabled());
         JTextField allowField = field(new JTextField(current.getIpAllowlist()));
         JTextField blockField = field(new JTextField(current.getIpBlocklist()));
         JPanel allowRow = formRow("IP 白名单", allowField, null);
         JPanel blockRow = formRow("IP 黑名单", blockField, null);
-        JLabel ipHint = new JLabel("IP 列表支持逗号分隔的 IPv4/IPv6 地址或 CIDR 网段，留空表示不限制。");
+        JLabel ipHint = new JLabel("支持逗号分隔的 IPv4/IPv6 地址或 CIDR 网段。");
         ipHint.setForeground(MUTED);
         Runnable syncIpFilter = () -> {
-            boolean en = ipFilterBox.isSelected();
-            setTreeEnabled(allowRow, en);
-            setTreeEnabled(blockRow, en);
-            ipHint.setEnabled(en);
+            setTreeEnabled(allowRow, allowFilterBox.isSelected());
+            setTreeEnabled(blockRow, blockFilterBox.isSelected());
+            ipHint.setEnabled(allowFilterBox.isSelected() || blockFilterBox.isSelected());
         };
-        ipFilterBox.addActionListener(e -> syncIpFilter.run());
+        allowFilterBox.addActionListener(e -> {
+            if (allowFilterBox.isSelected()) blockFilterBox.setSelected(false);
+            syncIpFilter.run();
+        });
+        blockFilterBox.addActionListener(e -> {
+            if (blockFilterBox.isSelected()) allowFilterBox.setSelected(false);
+            syncIpFilter.run();
+        });
         syncIpFilter.run();
 
-        for (JCheckBox b : new JCheckBox[] {throttleBox, passiveIpBox, activeBox, symlinkBox, pwPolicyBox, ipFilterBox}) {
+        for (JCheckBox b : new JCheckBox[] {throttleBox, passiveIpBox, activeBox, symlinkBox, pwPolicyBox, allowFilterBox, blockFilterBox}) {
             b.setOpaque(false);
         }
 
@@ -345,8 +343,9 @@ final class SiteSettings {
         guard.add(pwPolicyBox);
         guard.add(formRow("单文件上传上限", withHint(maxUploadSpin, "MB（0 为不限）"), null));
         guard.add(formRow("传输限速", withHint(maxSpeedSpin, "KB/s（0 为不限）"), null));
-        guard.add(ipFilterBox);
+        guard.add(allowFilterBox);
         guard.add(allowRow);
+        guard.add(blockFilterBox);
         guard.add(blockRow);
         guard.add(ipHint);
 
@@ -408,14 +407,11 @@ final class SiteSettings {
                 next.setPasswordPolicyEnabled(pwPolicyBox.isSelected());
                 next.setMaxUploadMb(spinnerValue(maxUploadSpin));
                 next.setMaxTransferKbps(spinnerValue(maxSpeedSpin));
-                next.setIpFilterEnabled(ipFilterBox.isSelected());
+                String ipMode = allowFilterBox.isSelected() ? ServerConfig.IP_FILTER_ALLOW
+                        : blockFilterBox.isSelected() ? ServerConfig.IP_FILTER_BLOCK : ServerConfig.IP_FILTER_NONE;
+                next.setIpFilterMode(ipMode);
                 next.setIpAllowlist(allowField.getText().trim());
                 next.setIpBlocklist(blockField.getText().trim());
-
-                String allowErr = SecurityUtil.validateIpList(next.getIpAllowlist());
-                if (allowErr != null) throw new IOException("IP 白名单有误，" + allowErr);
-                String blockErr = SecurityUtil.validateIpList(next.getIpBlocklist());
-                if (blockErr != null) throw new IOException("IP 黑名单有误，" + blockErr);
 
                 next.saveToPreferences();
                 ServerConfig.markInitialized();

@@ -135,12 +135,12 @@ public class ServerFunctions {
 		}
 		String[] segments = arg.split("/");
 		for (String seg : segments) {
-			if ("..".equals(seg)) return false;
+			if ("..".equals(seg) || FileOperations.temporary(seg)) return false;
 		}
 		return true;
 	}
 
-	private boolean isFilenameSafe(String filename) {
+	static boolean isFilenameSafe(String filename) {
 		if (filename == null || filename.isEmpty()) return false;
 		if (filename.equals(".") || filename.equals("..")) return false;
 		if (filename.getBytes(StandardCharsets.UTF_8).length > 255) return false;
@@ -213,7 +213,7 @@ public class ServerFunctions {
 		return String.format(Locale.ENGLISH, "%s 1 ftp ftp %d %s %s", permissions, size, date, safeName);
 	}
 
-	protected void handleListCommand(String arg) {
+	protected void handleListCommand(String arg, boolean machine) {
 		if (handler.isDataProtectionRequired() && !handler.isDataProtectionActive()) {
 			handler.sendReply(534, "请先发送 PBSZ 0 和 PROT P 启用数据连接加密。");
 			return;
@@ -225,6 +225,10 @@ public class ServerFunctions {
 		}
 		if (!target.exists()) {
 			handler.sendReply(550, "目录不存在。");
+			return;
+		}
+		if (machine && !target.isDirectory()) {
+			handler.sendReply(550, "目标已不是文件夹。");
 			return;
 		}
 		File[] entries;
@@ -257,10 +261,19 @@ public class ServerFunctions {
 				if (denySymlinks && Files.isSymbolicLink(file.toPath())) continue;
 				String name = file.getName();
 				// 隐藏未完成上传的临时文件
-				if (name.startsWith(".ftp-upload-") && name.endsWith(".tmp")) continue;
-				dataOut.print(formatUnixListLine(file, recentFormat, oldFormat, currentTime, sixMonthsInMillis) + "\r\n");
+				if (FileOperations.temporary(name)) continue;
+				if (machine) {
+					try {
+						dataOut.print(FileOperations.listing(file.toPath()) + "\r\n");
+					} catch (java.nio.file.NoSuchFileException ignored) {
+						// 枚举过程中已被移走。
+					}
+				} else {
+					dataOut.print(formatUnixListLine(file, recentFormat, oldFormat, currentTime, sixMonthsInMillis) + "\r\n");
+				}
 			}
 			dataOut.flush();
+			if (dataOut.checkError()) throw new IOException("目录列表发送失败。");
 			transferOk = true;
 		} catch (IOException e) {
 			handler.sendReply(426, "连接已关闭，传输中止。");
@@ -311,10 +324,11 @@ public class ServerFunctions {
 			for (File file : entries) {
 				if (denySymlinks && Files.isSymbolicLink(file.toPath())) continue;
 				String name = file.getName();
-				if (name.startsWith(".ftp-upload-") && name.endsWith(".tmp")) continue;
+				if (FileOperations.temporary(name)) continue;
 				dataOut.print(SecurityUtil.sanitizeSingleLine(name) + "\r\n");
 			}
 			dataOut.flush();
+			if (dataOut.checkError()) throw new IOException("目录列表发送失败。");
 			transferOk = true;
 		} catch (IOException e) {
 			handler.sendReply(426, "连接已关闭，传输中止。");
@@ -397,14 +411,14 @@ public class ServerFunctions {
 			fos.close();
 			fos = null;
 
-			if (!isPathSafe(file)) {
-				handler.sendReply(550, "路径校验失败。");
-				return;
-			}
-			try {
-				Files.move(tmpFile, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (IOException ex) {
-				Files.move(tmpFile, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			synchronized (handler.getConfig().fileChanges) {
+				if (handler.isClosed()) throw new IOException("连接已断开。");
+				if (!isPathSafe(file)) throw new IOException("路径校验失败。");
+				try {
+					Files.move(tmpFile, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+				} catch (IOException ex) {
+					Files.move(tmpFile, file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+				}
 			}
 			committed = true;
 			handler.sendReply(226, "传输完成。");
@@ -501,7 +515,11 @@ public class ServerFunctions {
 		}
 
 		FileLogger.logAudit(handler.getCurrentUsername(), handler.getClientAddress(), "DELE", filename);
-		if (file.delete()) {
+		boolean changed;
+		synchronized (handler.getConfig().fileChanges) {
+			changed = file.delete();
+		}
+		if (changed) {
 			handler.sendReply(250, "文件已删除。");
 		} else {
 			handler.sendReply(450, "文件删除失败。");
@@ -529,7 +547,11 @@ public class ServerFunctions {
 		}
 
 		FileLogger.logAudit(handler.getCurrentUsername(), handler.getClientAddress(), "MKD", dirName);
-		if (newDir.mkdir()) {
+		boolean changed;
+		synchronized (handler.getConfig().fileChanges) {
+			changed = newDir.mkdir();
+		}
+		if (changed) {
 			String vpath = toVirtualPath(newDir);
 			handler.sendReply(257, "\"" + vpath.replace("\"", "\"\"") + "\" 目录已创建。");
 		} else {
@@ -558,7 +580,11 @@ public class ServerFunctions {
 		}
 
 		FileLogger.logAudit(handler.getCurrentUsername(), handler.getClientAddress(), "RMD", dirName);
-		if (dir.delete()) {
+		boolean changed;
+		synchronized (handler.getConfig().fileChanges) {
+			changed = dir.delete();
+		}
+		if (changed) {
 			handler.sendReply(250, "目录已删除。");
 		} else {
 			handler.sendReply(450, "无法删除目录。");
@@ -623,7 +649,11 @@ public class ServerFunctions {
 		}
 
 		FileLogger.logAudit(handler.getCurrentUsername(), handler.getClientAddress(), "RNTO", newName);
-		if (sourceFile.renameTo(destFile)) {
+		boolean changed;
+		synchronized (handler.getConfig().fileChanges) {
+			changed = !destFile.exists() && sourceFile.renameTo(destFile);
+		}
+		if (changed) {
 			handler.sendReply(250, "重命名成功。");
 		} else {
 			handler.sendReply(550, "重命名失败。");

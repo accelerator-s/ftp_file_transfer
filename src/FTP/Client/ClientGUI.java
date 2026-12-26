@@ -10,7 +10,8 @@ import javax.swing.event.*;
 import javax.swing.table.*;
 import javax.swing.tree.*;
 import java.awt.*;
-import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.*;
+import java.awt.dnd.DragSource;
 import java.awt.event.*;
 import java.io.*;
 import java.time.LocalTime;
@@ -39,9 +40,13 @@ public class ClientGUI extends JFrame {
     private final JButton rename = button("重命名", RENAME, 32, this::rename);
     private final JButton delete = button("删除", DELETE, 32, this::delete);
     private final JButton open = button("打开", FOLDER, 16, this::open);
+    private FileTransfer clipboard;
+    private final JButton cut = button("剪切", CUT, 16, () -> remember(true));
+    private final JButton copyFiles = button("复制", COPY, 16, () -> remember(false));
+    private final JButton paste = button("粘贴", PASTE, 16, this::pasteHere);
     private final JButton copy = button("复制路径", COPY, 16, this::copyPath);
     private final JButton properties = button("属性", ShellIcon.PROPERTIES, 16, this::properties);
-    private final List<String> history = new ArrayList<>();
+    private List<String> history = new ArrayList<>();
     private int index = -1;
     private String path = "/";
     private final JButton back = tool("后退 (Alt+←)", BACK, () -> navigate(history.get(index - 1), index - 1));
@@ -75,6 +80,8 @@ public class ClientGUI extends JFrame {
     private final JPanel logPane = panel(new BorderLayout(), PAPER);
     private final JCheckBox showLog = new JCheckBox("操作记录");
     private JSplitPane vertical, horizontal;
+    private final List<Connection> connections = new ArrayList<>();
+    private Connection active;
     private RemoteFiles session;
     private boolean busy, updatingTree;
     private final Map<ShellIcon, Icon> icons = new EnumMap<>(ShellIcon.class);
@@ -99,7 +106,7 @@ public class ClientGUI extends JFrame {
         vertical = split(JSplitPane.VERTICAL_SPLIT, horizontal, logPane(), getHeight() - px(355), 1);
         main.add(vertical, BorderLayout.CENTER);
         buildRibbon();
-        applyPreferences(true, true);
+        applyPreferences();
         progress.setPreferredSize(new Dimension(px(140), px(16)));
         progress.setStringPainted(true);
         progress.setForeground(new Color(0x16a348));
@@ -118,6 +125,23 @@ public class ClientGUI extends JFrame {
         bind("ENTER", open);
         bind("F2", rename);
         bind("DELETE", delete);
+        for (String modifier : new String[]{"control ", "meta "}) {
+            bind(modifier + "C", copyFiles);
+            bind(modifier + "X", cut);
+            bind(modifier + "V", paste);
+            tree.getInputMap().put(KeyStroke.getKeyStroke(modifier + "V"), "pasteFiles");
+            tree.getActionMap().put("pasteFiles", table.getActionMap().get(modifier + "V"));
+            shortcut(main, modifier + "V", () -> {
+                if (!(getFocusOwner() instanceof javax.swing.text.JTextComponent)) paste.doClick();
+            });
+        }
+        shortcut(main, "ESCAPE", () -> { if (!busy) setClipboard(null); });
+        table.setDragEnabled(true);
+        table.setDropMode(DropMode.ON);
+        tree.setDropMode(DropMode.ON);
+        table.setTransferHandler(new Drops(null));
+        tree.setTransferHandler(new Drops(null));
+        up.setTransferHandler(new Drops(null));
         for (JTextField input : new JTextField[] {host, port, user, password}) input.addActionListener(
                 e -> connect.doClick());
         addWindowListener(new WindowAdapter() {
@@ -126,53 +150,186 @@ public class ClientGUI extends JFrame {
                     ensureVisibleSync();
                     if (!confirm(ClientGUI.this, "退出", "操作还未完成，确定要退出吗？")) return;
                 }
-                if (session != null) session.close();
+                if (!connections.isEmpty()) saveConnections();
                 dispose();
             }
             @Override public void windowClosed(WindowEvent e) {
+                for (Connection c : connections) c.remote.close();
+                connections.clear();
                 cleanupPreviewTemp();
                 tray.dispose();
             }
         });
         reset();
-        if (shouldAutoConnect()) {
-            SwingUtilities.invokeLater(this::connect);
+        List<ServerLogin> saved = ClientPrefs.savedServers();
+        if (!saved.isEmpty()) {
+            showLogin(saved.get(0));
+            if (prefs.autoConnect) SwingUtilities.invokeLater(() -> restoreServers(saved));
         }
     }
 
-    private boolean shouldAutoConnect() {
-        return prefs.autoConnect
-                && prefs.rememberPassword
-                && !host.getText().trim().isEmpty()
-                && !user.getText().trim().isEmpty()
-                && password.getPassword().length > 0;
+    private static final class Connection {
+        final ServerLogin login;
+        final RemoteFiles remote;
+        final List<String> history = new ArrayList<>();
+        String path = "/", filter = "";
+        int index = -1;
+        FileTransfer clipboard;
+
+        Connection(ServerLogin login, RemoteFiles remote) {
+            this.login = login;
+            this.remote = remote;
+        }
     }
 
-    private void applyPreferences(boolean includeConnectionFields, boolean preferLast) {
-        if (includeConnectionFields && session == null) {
-            boolean useLast = preferLast && prefs.hasLastServer();
-            host.setText(useLast ? prefs.lastHost : prefs.defaultHost);
-            port.setText(Integer.toString(useLast ? prefs.lastPort : prefs.defaultPort));
-            user.setText(useLast ? prefs.lastUser : prefs.defaultUser);
-            mode.setSelectedIndex((useLast ? prefs.lastPassive : prefs.passiveMode) ? 0 : 1);
-            tls.setSelected(useLast ? prefs.lastTls : prefs.tlsEnabled);
-            rememberPwd.setSelected(prefs.rememberPassword);
-            if (prefs.rememberPassword) {
-                String pwd = useLast && !prefs.lastPassword.isEmpty() ? prefs.lastPassword : prefs.savedPassword;
-                password.setText(pwd == null ? "" : pwd);
-            } else {
-                password.setText("");
-            }
-        }
+    private void showLogin(ServerLogin login) {
+        host.setText(login.host);
+        port.setText(String.valueOf(login.port));
+        user.setText(login.user);
+        mode.setSelectedIndex(login.passive ? 0 : 1);
+        tls.setSelected(login.tls);
+        rememberPwd.setSelected(login.remember);
+        password.setText(login.password);
+    }
+
+    private void applyPreferences() {
+        if (session == null) showLogin(new ServerLogin(prefs.defaultHost, prefs.defaultPort,
+                prefs.defaultUser, prefs.savedPassword, prefs.passiveMode, prefs.tlsEnabled, prefs.rememberPassword));
         showLog.setSelected(prefs.showLog);
         toggleLog();
         table.setRowHeight(px(prefs.compactList ? 22 : 27));
     }
 
+    private void saveConnections() {
+        List<ServerLogin> logins = new ArrayList<>();
+        if (active != null) logins.add(active.login);
+        for (Connection c : connections) if (c != active) logins.add(c.login);
+        ClientPrefs.saveServers(logins);
+    }
+
+    private void activate(Connection next) {
+        if (busy || (next != null && !connections.contains(next))) return;
+        if (active != null) {
+            active.path = path;
+            active.filter = filter.getText();
+            active.index = index;
+            active.clipboard = clipboard;
+        }
+        active = next;
+        session = next == null ? null : next.remote;
+        path = next == null ? "/" : next.path;
+        index = next == null ? -1 : next.index;
+        history = next == null ? new ArrayList<>() : next.history;
+        clipboard = next == null ? null : next.clipboard;
+        table.clearSelection();
+        replaceRows(files, Collections.emptyList());
+        filter.setText(next == null ? "" : next.filter);
+        root.removeAllChildren();
+        if (next != null) showLogin(next.login);
+        updateTree(new FTPFile[0]);
+        showPath();
+        updateControls();
+        selectTab("主页");
+        if (next != null) {
+            refresh();
+            table.requestFocusInWindow();
+        }
+    }
+
+    private void newConnection() {
+        if (busy) return;
+        ServerLogin login = new NewConnectionDialog(this, prefs).prompt();
+        if (login != null) connectTo(login);
+    }
+
+    private void restoreServers(List<ServerLogin> saved) {
+        List<ServerLogin> requests = new ArrayList<>();
+        for (ServerLogin login : saved) {
+            if (!login.password.isEmpty()) {
+                requests.add(login);
+                continue;
+            }
+            JPasswordField input = field(new JPasswordField(20));
+            JCheckBox remember = new JCheckBox("记住密码", login.remember);
+            handCursor(remember);
+            if (JOptionPane.showConfirmDialog(this, stack(new JLabel(login.label()), row(new JLabel("密码  "), input),
+                    remember), "恢复连接", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION)
+                continue;
+            char[] chars = input.getPassword();
+            requests.add(new ServerLogin(login.host, login.port, login.user, new String(chars),
+                    login.passive, login.tls, remember.isSelected()));
+            Arrays.fill(chars, '\0');
+        }
+        if (!requests.isEmpty()) connectAll(requests);
+    }
+
+    // 各服务器独立建立连接。全部结束后按原顺序逐一提示，避免多个模态窗口嵌套。
+    private void connectAll(List<ServerLogin> logins) {
+        busy = true;
+        setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+        state.setText("正在连接…");
+        updateControls();
+        Connection[] opened = new Connection[logins.size()];
+        String[] errors = new String[logins.size()];
+        class Batch {
+            int remaining = logins.size();
+
+            void finished() {
+                if (--remaining != 0) return;
+                busy = false;
+                setCursor(Cursor.getDefaultCursor());
+                Connection first = null;
+                for (Connection c : opened) {
+                    if (c == null) continue;
+                    if (!isDisplayable()) {
+                        c.remote.close();
+                        continue;
+                    }
+                    connections.add(c);
+                    if (first == null) first = c;
+                    record("已连接 " + c.login.label(), LINK);
+                }
+                if (!isDisplayable()) return;
+                if (first != null) {
+                    activate(first);
+                    saveConnections();
+                } else updateControls();
+                for (int j = 0; j < errors.length; j++) {
+                    if (errors[j] == null) continue;
+                    String msg = "连接 " + logins.get(j).label() + " 失败，" + errors[j];
+                    record(msg, FTP.Util.WinUI.ERROR);
+                    error(ClientGUI.this, msg);
+                }
+            }
+        }
+        Batch batch = new Batch();
+        for (int i = 0; i < logins.size(); i++) {
+            int slot = i;
+            ServerLogin login = logins.get(i);
+            new SwingWorker<Connection, Void>() {
+                @Override protected Connection doInBackground() throws IOException {
+                    return new Connection(login, login.open());
+                }
+                @Override protected void done() {
+                    try {
+                        opened[slot] = get();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        errors[slot] = "连接已取消。";
+                    } catch (ExecutionException ex) {
+                        Throwable cause = ex.getCause();
+                        errors[slot] = cause instanceof Exception ? Util.describe((Exception)cause) : cause.toString();
+                    }
+                    batch.finished();
+                }
+            }.execute();
+        }
+    }
+
     private void openSettings() {
         ensureVisibleSync();
         if (new ClientSettings(prefs, () -> runWizard(false)).edit(this)) {
-            applyPreferences(true, false);
+            applyPreferences();
             record("已保存客户端设置", LINK);
         }
     }
@@ -180,7 +337,7 @@ public class ClientGUI extends JFrame {
     private void runWizard(boolean firstRun) {
         ensureVisibleSync();
         if (new ClientSetupWizard(prefs, firstRun).run(this)) {
-            applyPreferences(true, false);
+            applyPreferences();
             record(firstRun ? "已完成初始化配置" : "已保存向导配置", LINK);
         }
     }
@@ -197,7 +354,17 @@ public class ClientGUI extends JFrame {
     private void buildRibbon() {
         JButton menu = button("文件", null, 0, () -> {
             JPopupMenu popup = new JPopupMenu();
-            popup.add(item(connect.getText(), NETWORK, connect::doClick)).setEnabled(connect.isEnabled());
+            popup.add(item("新建连接…", SERVER, this::newConnection)).setEnabled(!busy);
+            if (!connections.isEmpty()) {
+                popup.addSeparator();
+                for (Connection c : connections) {
+                    String caption = c.login.label() + (c.login.passive ? "  被动" : "  主动");
+                    JMenuItem entry = item(caption, c == active ? CHECK : SERVER, () -> activate(c));
+                    entry.setEnabled(!busy && c != active);
+                    popup.add(entry);
+                }
+            }
+            popup.addSeparator();
             popup.add(item("上传文件…", UPLOAD, upload::doClick)).setEnabled(upload.isEnabled());
             popup.add(item("下载到…", DOWNLOAD, download::doClick)).setEnabled(download.isEnabled());
             popup.addSeparator();
@@ -240,11 +407,6 @@ public class ClientGUI extends JFrame {
         handCursor(tls);
         rememberPwd.setOpaque(false);
         handCursor(rememberPwd);
-        rememberPwd.addActionListener(e -> {
-            if (!rememberPwd.isSelected()) {
-                prefs.clearSavedPasswords();
-            }
-        });
         JPanel optionsRow = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         optionsRow.add(tls);
         optionsRow.add(Box.createHorizontalStrut(px(8)));
@@ -264,7 +426,7 @@ public class ClientGUI extends JFrame {
         }
         home.add(group("服务器连接", login, connect));
         home.add(group("传输", upload, download));
-        home.add(group("组织", delete, rename, create));
+        home.add(group("组织", stack(cut, copyFiles, paste), delete, rename, create));
         home.add(group("文件", stack(open, copy, properties)));
         // 桌面字体较宽时，窄窗口允许水平滚动。
         JScrollPane strip = scroll(home);
@@ -382,18 +544,30 @@ public class ClientGUI extends JFrame {
         crumbs.removeAll();
         if (session == null) crumbs.add(pad(label("FTP 服务器", NETWORK, 16), 3, 8));
         else {
-            crumbs.add(button(endpoint(), NETWORK, 16, () -> navigate("/", -1)));
+            addCrumb(endpoint(), NETWORK, "/");
             String part = "/";
             for (String name : RemoteFiles.parts(path)) {
                 part = child(part, name);
                 String target = part;
                 crumbs.add(label("", NEXT, 11));
-                crumbs.add(button(name, null, 0, () -> navigate(target, -1)));
+                addCrumb(name, null, target);
             }
         }
         location.add(crumbs);
         location.revalidate();
         location.repaint();
+    }
+
+    private void addCrumb(String name, ShellIcon icon, String target) {
+        JButton button = button(name, icon, 16, () -> navigate(target, -1));
+        button.setTransferHandler(new Drops(target));
+        crumbs.add(button);
+    }
+
+    private static String treeFolder(TreePath node) {
+        String folder = "/";
+        for (int i = 1; i < node.getPathCount(); i++) folder = child(folder, node.getPathComponent(i).toString());
+        return folder;
     }
 
     private JScrollPane sidebar() {
@@ -405,6 +579,10 @@ public class ClientGUI extends JFrame {
                     boolean focus) {
                 super.getTreeCellRendererComponent(t, v, sel, exp, leaf, r, focus);
                 Icon nodeIcon = icon(v == root ? NETWORK : FOLDER);
+                if (v != root && isCut(treeFolder(new TreePath(((DefaultMutableTreeNode)v).getPath())))) {
+                    nodeIcon = getCachedDisabledIcon(nodeIcon);
+                    setForeground(MUTED);
+                }
                 setIcon(nodeIcon);
                 setDisabledIcon(getCachedDisabledIcon(nodeIcon));
                 setIconTextGap(px(7));
@@ -414,12 +592,26 @@ public class ClientGUI extends JFrame {
             }
         });
         interactiveTree(tree);
+        tree.addMouseListener(new MouseAdapter() {
+            private void popup(MouseEvent e) {
+                if (!e.isPopupTrigger()) return;
+                TreePath node = tree.getPathForLocation(e.getX(), e.getY());
+                if (node == null) return;
+                String folder = treeFolder(node);
+                JPopupMenu menu = new JPopupMenu();
+                JMenuItem entry = item("粘贴", PASTE, () -> transfer(clipboard, folder));
+                entry.setEnabled(canPaste(folder));
+                if (!entry.isEnabled()) entry.setCursor(DragSource.DefaultMoveNoDrop);
+                menu.add(entry);
+                menu.show(tree, e.getX(), e.getY());
+            }
+            @Override public void mousePressed(MouseEvent e) { popup(e); }
+            @Override public void mouseReleased(MouseEvent e) { popup(e); }
+        });
         tree.addTreeSelectionListener(e -> {
             TreePath selected = tree.getSelectionPath();
             if (updatingTree || selected == null || busy || session == null) return;
-            String target = "/";
-            for (int i = 1; i < selected.getPathCount(); i++) target = child(target, selected.getPathComponent(i).toString());
-            navigate(target, -1);
+            navigate(treeFolder(selected), -1);
         });
         return scroll(tree);
     }
@@ -427,14 +619,7 @@ public class ClientGUI extends JFrame {
     private void updateTree(FTPFile[] entries) {
         updatingTree = true;
         root.setUserObject(session == null ? "FTP 服务器" : endpoint());
-        DefaultMutableTreeNode current = root;
-        for (String name : RemoteFiles.parts(path)) {
-            DefaultMutableTreeNode found = null;
-            for (int i = 0; i < current.getChildCount(); i++)
-                if (current.getChildAt(i).toString().equals(name)) found = (DefaultMutableTreeNode)current.getChildAt(i);
-            if (found == null) current.add(found = new DefaultMutableTreeNode(name));
-            current = found;
-        }
+        DefaultMutableTreeNode current = folderNode(path, true);
         current.removeAllChildren();
         for (FTPFile f : entries) if (f.isDirectory()) current.add(new DefaultMutableTreeNode(f.getName()));
         ((DefaultTreeModel)tree.getModel()).reload();
@@ -443,6 +628,19 @@ public class ClientGUI extends JFrame {
         tree.setSelectionPath(active);
         tree.scrollPathToVisible(active);
         updatingTree = false;
+    }
+
+    private DefaultMutableTreeNode folderNode(String folder, boolean createMissing) {
+        DefaultMutableTreeNode current = root;
+        for (String name : RemoteFiles.parts(folder)) {
+            DefaultMutableTreeNode found = null;
+            for (int i = 0; i < current.getChildCount(); i++)
+                if (current.getChildAt(i).toString().equals(name)) found = (DefaultMutableTreeNode)current.getChildAt(i);
+            if (found == null && !createMissing) return null;
+            if (found == null) current.add(found = new DefaultMutableTreeNode(name));
+            current = found;
+        }
+        return current;
     }
 
     private Icon icon(ShellIcon kind) {
@@ -463,9 +661,13 @@ public class ClientGUI extends JFrame {
                 super.getTableCellRendererComponent(t, v, sel, focus, r, c);
                 setHorizontalAlignment(c == 3 ? RIGHT : LEFT);
                 setIcon(null);
+                FTPFile file = (FTPFile)t.getValueAt(r, 0);
+                boolean faded = isCut(child(path, file.getName()));
+                if (faded) setForeground(new Color(0x969696));
+                if (t.getDropLocation() != null && t.getDropLocation().getRow() == r) setBackground(SELECT);
                 if (c == 0) {
-                    FTPFile file = (FTPFile)v;
-                    setIcon(icon(fileIcon(file)));
+                    Icon image = icon(fileIcon(file));
+                    setIcon(faded ? getCachedDisabledIcon(image) : image);
                     setText(file.getName());
                 } else if (c == 3) setText(formatSize((Long)v));
                 return this;
@@ -481,13 +683,20 @@ public class ClientGUI extends JFrame {
             private void popup(MouseEvent e) {
                 if (!e.isPopupTrigger()) return;
                 JPopupMenu menu = new JPopupMenu();
-                JButton[] menuButtons = {open, download, upload, create, rename, delete, copy, properties, refresh};
-                ShellIcon[] menuIcons = {FOLDER, DOWNLOAD, UPLOAD, NEW_FOLDER, RENAME, DELETE, COPY, ShellIcon.PROPERTIES, REFRESH};
+                int row = table.rowAtPoint(e.getPoint());
+                if (row < 0) table.clearSelection();
+                else if (!table.isRowSelected(row)) table.setRowSelectionInterval(row, row);
+                String folder = row >= 0 && table.getSelectedRowCount() == 1 ? folderAt(row) : null;
+                JButton[] menuButtons = {open, download, upload, cut, copyFiles, paste, create, rename, delete, copy, properties, refresh};
+                ShellIcon[] menuIcons = {FOLDER, DOWNLOAD, UPLOAD, CUT, COPY, PASTE, NEW_FOLDER, RENAME, DELETE, COPY, ShellIcon.PROPERTIES, REFRESH};
                 for (int i = 0; i < menuButtons.length; i++) {
                     JButton b = menuButtons[i];
-                    if (b == create || b == copy) menu.addSeparator();
-                    JMenuItem item = item(b == refresh ? "刷新" : b.getText(), menuIcons[i], b::doClick);
-                    item.setEnabled(b.isEnabled());
+                    if (b == cut || b == create || b == copy) menu.addSeparator();
+                    boolean into = b == paste && folder != null;
+                    JMenuItem item = item(b == refresh ? "刷新" : b.getText(), menuIcons[i],
+                            into ? () -> transfer(clipboard, folder) : b::doClick);
+                    item.setEnabled(into ? canPaste(folder) : b.isEnabled());
+                    if (!item.isEnabled()) item.setCursor(DragSource.DefaultMoveNoDrop);
                     menu.add(item);
                 }
                 menu.show(table, e.getX(), e.getY());
@@ -502,7 +711,8 @@ public class ClientGUI extends JFrame {
                 popup(e);
             }
             public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e) && table.rowAtPoint(e.getPoint()) >= 0) open();
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e) && !e.isControlDown()
+                        && !e.isMetaDown() && !e.isShiftDown() && table.rowAtPoint(e.getPoint()) >= 0) open();
             }
         });
         table.setLayout(new GridBagLayout());
@@ -689,10 +899,17 @@ public class ClientGUI extends JFrame {
         boolean single = ready && list.size() == 1;
         boolean hasDirSelected = list.stream().anyMatch(FTPFile::isDirectory);
         open.setEnabled(single);
+        boolean canCopy = ready && new FileTransfer(path, list, false).allowed(session);
+        cut.setEnabled(canCopy && session.permits(true, hasDirSelected));
+        copyFiles.setEnabled(canCopy);
+        paste.setEnabled(canPaste(path));
         rename.setEnabled(single && canManageDirs);
         properties.setEnabled(single);
         download.setEnabled(ready && !list.isEmpty() && !hasDirSelected);
         delete.setEnabled(ready && !list.isEmpty() && canWrite && (!hasDirSelected || canManageDirs));
+        for (JButton button : new JButton[]{cut, copyFiles, paste, rename, create, delete, upload}) {
+            if (!button.isEnabled()) button.setCursor(DragSource.DefaultMoveNoDrop);
+        }
         empty.setVisible(table.getRowCount() == 0);
         crumbs.setCursor(Cursor.getPredefinedCursor(ready ? Cursor.TEXT_CURSOR : Cursor.DEFAULT_CURSOR));
         empty.setIcon(online ? null : NETWORK.icon(px(46)));
@@ -766,17 +983,10 @@ public class ClientGUI extends JFrame {
     }
 
     private void reset() {
-        cleanupPreviewTemp();
-        session = null;
-        path = "/";
-        history.clear();
-        index = -1;
-        table.clearSelection();
-        replaceRows(files, Collections.emptyList());
-        filter.setText("");
-        updateTree(new FTPFile[0]);
-        showPath();
-        updateControls();
+        boolean disconnected = connections.remove(active);
+        activate(null);
+        if (disconnected) saveConnections();
+        if (connections.isEmpty()) cleanupPreviewTemp();
     }
 
     private interface Work {
@@ -788,6 +998,10 @@ public class ClientGUI extends JFrame {
     }
 
     private void runTask(String action, Work work, Runnable success, Runnable failure) {
+        runTask(action, work, success, failure, null);
+    }
+
+    private void runTask(String action, Work work, Runnable success, Runnable failure, java.util.function.UnaryOperator<String> failureMessage) {
         if (busy) return;
         busy = true;
         setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
@@ -816,9 +1030,9 @@ public class ClientGUI extends JFrame {
                         reset();
                     }
                     if (session != null) failure.run();
-                    String msg = action + "失败，" + reason;
+                    String msg = failureMessage == null ? action + "失败，" + reason : failureMessage.apply(reason);
                     record(msg, FTP.Util.WinUI.ERROR);
-                    if (!showLog.isSelected()) error(ClientGUI.this, msg);
+                    if (failureMessage != null || !showLog.isSelected()) error(ClientGUI.this, msg);
                 } finally {
                     updateControls();
                 }
@@ -855,20 +1069,17 @@ public class ClientGUI extends JFrame {
         char[] passChars = password.getPassword();
         String pass = new String(passChars);
         java.util.Arrays.fill(passChars, '\0');
-        RemoteFiles conn = new RemoteFiles(useTls);
-        runTask("连接", () -> {
-            try {
-                conn.connect(server, p, name, pass, passive);
-            } catch (IOException | RuntimeException ex) {
-                conn.close();
-                throw ex;
+        connectTo(new ServerLogin(server, p, name, pass, passive, useTls, remember));
+    }
+
+    private void connectTo(ServerLogin login) {
+        for (Connection c : connections) {
+            if (c.login.sameServer(login)) {
+                activate(c);
+                return;
             }
-        }, () -> {
-            session = conn;
-            prefs.saveLastConnection(server, p, name, passive, useTls, pass, remember);
-            record("已连接 " + endpoint(), LINK);
-            selectTab("主页"); refresh();
-        });
+        }
+        connectAll(Collections.singletonList(login));
     }
 
     private void refresh() {
@@ -904,13 +1115,21 @@ public class ClientGUI extends JFrame {
                 }
                 List<Object[]> rows = new ArrayList<>(entries.length);
                 for (FTPFile f : entries) {
-                    String date = f.getTimestamp() == null ? "" : String.format("%tF %<tR", f.getTimestamp());
+                    String date = f.getTimestamp() == null ? "" : String.format("%tF %<tR", f.getTimestamp().getTime());
                     rows.add(new Object[] {f, date, type(f), f.isDirectory() ? -1L : f.getSize()});
                 }
                 table.clearSelection();
                 replaceRows(files, rows);
                 updateTree(entries);
                 showPath();
+                if (clipboard != null) {
+                    String reason = !clipboard.allowed(conn) ? "账号权限已改变，已取消待粘贴的操作。"
+                            : path.equals(clipboard.directory) ? clipboard.staleReason(entries) : null;
+                    if (reason != null) {
+                        setClipboard(null);
+                        error(ClientGUI.this, reason);
+                    }
+                }
                 if (navigationError != null) {
                     record("无法进入 " + target + "，" + Util.describe(navigationError), FTP.Util.WinUI.ERROR);
                     if (!showLog.isSelected()) error(ClientGUI.this, Util.describe(navigationError));
@@ -1239,6 +1458,132 @@ public class ClientGUI extends JFrame {
         change("删除", () -> {
             for (FTPFile f : chosen) session.delete(f);
         }, chosen.size() == 1 ? "已删除 " + chosen.get(0).getName() : "已删除所选文件和文件夹");
+    }
+
+    private void remember(boolean move) {
+        FileTransfer files = new FileTransfer(path, selected(), move);
+        if (!busy && files.allowed(session)) setClipboard(files);
+    }
+
+    private void setClipboard(FileTransfer files) {
+        clipboard = files;
+        table.repaint();
+        tree.repaint();
+        updateControls();
+    }
+
+    private boolean isCut(String fullPath) {
+        return clipboard != null && clipboard.move && clipboard.contains(fullPath);
+    }
+
+    private boolean canPaste(String folder) {
+        return !busy && clipboard != null && clipboard.allowed(session) && clipboard.accepts(folder);
+    }
+
+    private void pasteHere() {
+        transfer(clipboard, path);
+    }
+
+    private FileTransfer.Choice conflict(String name, boolean replace) {
+        String[] choices = replace ? new String[]{"保留两者", "替换", "跳过", "取消"}
+                : new String[]{"保留两者", "跳过", "取消"};
+        int choice = JOptionPane.showOptionDialog(this, "目标文件夹中已有“" + name + "”。",
+                "名称冲突", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, choices, choices[0]);
+        if (choice == 0) return FileTransfer.Choice.KEEP_BOTH;
+        if (choice == choices.length - 2) return FileTransfer.Choice.SKIP;
+        if (replace && choice == 1) return FileTransfer.Choice.REPLACE;
+        return FileTransfer.Choice.CANCEL;
+    }
+
+    private void transfer(FileTransfer files, String folder) {
+        RemoteFiles conn = session;
+        if (busy || files == null || !files.allowed(conn) || !files.accepts(folder)) return;
+        FileTransfer.Plan plan = files.new Plan(folder);
+        String action = files.move ? "移动" : "复制";
+        Runnable finish = () -> {
+            if (files == clipboard) clipboard = plan.remaining();
+            else clipboard = plan.afterDrag(clipboard);
+            plan.completedFolders((before, after) -> {
+                if (files.move) {
+                    DefaultMutableTreeNode old = folderNode(child(files.directory, before), false);
+                    if (old != null) old.removeFromParent();
+                }
+                folderNode(child(folder, after), true);
+            });
+            if (plan.count() > 0) record("已" + action + " " + plan.count() + " 项到 " + folder, LINK);
+            refresh();
+        };
+        runTask(action, () -> plan.check(conn), () -> {
+            if (plan.choose(this::conflict)) runTask(action, () -> plan.execute(conn), finish, finish, plan::failure);
+        }, finish, plan::failure);
+    }
+
+    private String folderAt(int row) {
+        if (row < 0 || row >= table.getRowCount()) return null;
+        FTPFile file = (FTPFile)table.getValueAt(row, 0);
+        return file.isDirectory() ? child(path, file.getName()) : null;
+    }
+
+    // 仅在本窗口内共享拖动选择，不向系统文件管理器输出路径或文件。
+    private static final DataFlavor LOCAL_FILES = new DataFlavor(
+            DataFlavor.javaJVMLocalObjectMimeType + ";class=java.lang.Object", "FTP 文件");
+    private FileTransfer dragMove, dragCopy;
+
+    private final class Drops extends TransferHandler {
+        private final String crumb;
+
+        Drops(String crumb) {
+            this.crumb = crumb;
+        }
+
+        @Override public int getSourceActions(JComponent source) {
+            return source == table && session != null && !busy ? COPY_OR_MOVE : NONE;
+        }
+
+        @Override protected Transferable createTransferable(JComponent source) {
+            List<FTPFile> snapshot = selected();
+            if (snapshot.isEmpty()) return null;
+            dragMove = new FileTransfer(path, snapshot, true);
+            dragCopy = new FileTransfer(path, snapshot, false);
+            return new Transferable() {
+                public DataFlavor[] getTransferDataFlavors() { return new DataFlavor[]{LOCAL_FILES}; }
+                public boolean isDataFlavorSupported(DataFlavor flavor) { return LOCAL_FILES.equals(flavor); }
+                public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException {
+                    if (!isDataFlavorSupported(flavor)) throw new UnsupportedFlavorException(flavor);
+                    return snapshot;
+                }
+            };
+        }
+
+        @Override protected void exportDone(JComponent source, Transferable data, int action) {
+            dragMove = dragCopy = null;
+        }
+
+        private String destination(TransferSupport drop) {
+            if (drop.getComponent() == table) {
+                return folderAt(((JTable.DropLocation)drop.getDropLocation()).getRow());
+            }
+            if (drop.getComponent() == tree) {
+                TreePath node = ((JTree.DropLocation)drop.getDropLocation()).getPath();
+                return node == null ? null : treeFolder(node);
+            }
+            return drop.getComponent() == up ? parentOf(path) : crumb;
+        }
+
+        @Override public boolean canImport(TransferSupport drop) {
+            if (!drop.isDrop() || dragMove == null || busy || !drop.isDataFlavorSupported(LOCAL_FILES)) return false;
+            int action = drop.getUserDropAction();
+            if (action != MOVE && action != COPY) return false;
+            String folder = destination(drop);
+            FileTransfer files = action == MOVE ? dragMove : dragCopy;
+            return folder != null && files.allowed(session) && files.accepts(folder);
+        }
+
+        @Override public boolean importData(TransferSupport drop) {
+            if (!canImport(drop)) return false;
+            transfer(drop.getUserDropAction() == MOVE ? dragMove : dragCopy, destination(drop));
+            return true;
+        }
     }
 
     private void copyPath() {

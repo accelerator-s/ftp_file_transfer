@@ -30,11 +30,7 @@ final class ClientSettings {
 
     private static JPanel page(JTabbedPane pages, String title) {
         JPanel p = pad(panel(new GridLayout(0, 1, 0, px(10)), PAPER), 16, 18);
-        JPanel holder = panel(new BorderLayout(), PAPER);
-        holder.add(p, BorderLayout.NORTH);
-        JScrollPane sc = scroll(holder);
-        sc.getViewport().setBackground(PAPER);
-        pages.addTab(title, sc);
+        pages.addTab(title, scrollFitWidth(p));
         return p;
     }
 
@@ -43,7 +39,7 @@ final class ClientSettings {
 
         JTextField hostField = field(new JTextField(current.defaultHost));
         JSpinner portSpin = spinner(current.defaultPort, 1, 65535, 1);
-        portSpin.setPreferredSize(new Dimension(px(110), px(25)));
+        portSpin.setPreferredSize(new Dimension(px(110), px(28)));
         JPanel portWrap = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         portWrap.add(portSpin);
         JTextField userField = field(new JTextField(current.defaultUser));
@@ -61,7 +57,7 @@ final class ClientSettings {
         modeCombo.setSelectedIndex(current.passiveMode ? 0 : 1);
         JCheckBox tlsBox = new JCheckBox("默认启用 FTPS", current.tlsEnabled);
         tlsBox.setOpaque(false);
-        JCheckBox autoConnectBox = new JCheckBox("启动时自动连接上次的服务器", current.autoConnect);
+        JCheckBox autoConnectBox = new JCheckBox("启动时恢复上次连接的所有服务器", current.autoConnect);
         autoConnectBox.setOpaque(false);
 
         JPanel conn = page(pages, "默认连接");
@@ -88,7 +84,7 @@ final class ClientSettings {
         JCheckBox officeExtBox = new JCheckBox("Office / PDF 默认使用系统程序打开", current.previewOfficeExternal);
         officeExtBox.setOpaque(false);
         JSpinner previewMaxSpin = spinner(current.previewMaxMb, 1, 200, 1);
-        previewMaxSpin.setPreferredSize(new Dimension(px(110), px(25)));
+        previewMaxSpin.setPreferredSize(new Dimension(px(110), px(28)));
         JPanel maxWrap = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         maxWrap.add(previewMaxSpin);
         JPanel preview = page(pages, "预览");
@@ -119,7 +115,6 @@ final class ClientSettings {
                 java.util.Arrays.fill(pw, '\0');
             } else {
                 current.savedPassword = "";
-                current.lastPassword = "";
             }
             current.showLog = logBox.isSelected();
             current.compactList = layoutCombo.getSelectedIndex() == 1;

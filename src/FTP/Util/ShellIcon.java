@@ -8,7 +8,7 @@ import java.awt.image.BufferedImage;
 /** 以 32 个逻辑像素为基准绘制，随桌面缩放。 */
 public enum ShellIcon {
     FOLDER, NEW_FOLDER, FILE, IMAGE, ARCHIVE, TEXT, PDF, WORD, EXCEL, POWERPOINT, MARKDOWN, CODE, SERVER, COMPUTER, SITE, NETWORK,
-    USER, USERS, ADD_USER, SETTINGS, LOG, LOCK, UPLOAD, DOWNLOAD, DELETE, RENAME, COPY,
+    USER, USERS, ADD_USER, SETTINGS, LOG, LOCK, UPLOAD, DOWNLOAD, DELETE, RENAME, COPY, CUT, PASTE,
     BACK, FORWARD, UP, NEXT, REFRESH, FIND, START, STOP, PIN, MINIMIZE_TRAY, CHECK, CLOSE, LIST, PROPERTIES,
     TRAY_CLIENT, TRAY_SERVER, TRAY_SERVER_STOPPED;
 
@@ -116,6 +116,22 @@ public enum ShellIcon {
                     line(g, green, 4, 24, 16, 24, 28);
                     line(g, green, 4, 18, 22, 30, 22);
                 }
+                break;
+            case CUT:
+                line(g, gray, 3, 10, 22, 25, 3);
+                line(g, gray, 3, 22, 22, 7, 3);
+                g.setColor(new Color(blue));
+                g.drawOval(3, 20, 9, 9);
+                g.drawOval(20, 20, 9, 9);
+                break;
+            case PASTE:
+                rect(g, 0xc88a32, 4, 4, 23, 26);
+                rect(g, 0xffdf98, 6, 6, 19, 22);
+                rect(g, gray, 10, 1, 11, 7);
+                rect(g, blue, 12, 12, 18, 19);
+                rect(g, 0xffffff, 14, 14, 14, 15);
+                line(g, blue, 2, 17, 19, 25, 19);
+                line(g, blue, 2, 17, 24, 23, 24);
                 break;
             case COPY:
                 rect(g, 0x5697c5, 2, 2, 18, 23);

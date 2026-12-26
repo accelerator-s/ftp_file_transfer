@@ -51,7 +51,7 @@ public class FtpClientHandler implements Runnable {
 	private BufferedReader in;
 	private PrintWriter out;
 	private String usernameBuffer = null;
-	private User currentUser;
+	private volatile User currentUser;
 	private String command;
 	private final ServerFunctions serverFunctions;
 	private String currentDirectory;
@@ -60,8 +60,10 @@ public class FtpClientHandler implements Runnable {
 	private final ServerConfig config;
 	private final LoginThrottle loginThrottle;
 	private final UserStore userStore;
-	private long lastActivityAt;
-	private boolean tlsActive;
+	private final long connectedAt = System.currentTimeMillis();
+	private volatile long lastActivityAt;
+	private volatile boolean closed;
+	private volatile boolean tlsActive;
 	private boolean dataProtection;
 	private int invalidCommands;
 
@@ -92,7 +94,9 @@ public class FtpClientHandler implements Runnable {
 
 			sendReply(220, "欢迎连接 FTP 服务器。");
 
-			while ((command = readLineLimited(in, MAX_COMMAND_LENGTH)) != null) {
+			while (!closed) {
+				command = readLineLimited(in, MAX_COMMAND_LENGTH);
+				if (closed || command == null) break;
 				lastActivityAt = System.currentTimeMillis();
 				if (command.trim().isEmpty()) {
 					if (++invalidCommands >= MAX_INVALID_COMMANDS) {
@@ -220,10 +224,11 @@ public class FtpClientHandler implements Runnable {
 							handlePortCommand(commandArg);
 						break;
 
+					case "MLSD":
 					case "LIST":
 						invalidCommands = 0;
 						if (checkAuthentication(UserProfile.BASICO, UserProfile.INTERMEDIO, UserProfile.ADMINISTRADOR))
-							serverFunctions.handleListCommand(commandArg);
+							serverFunctions.handleListCommand(commandArg, commandName.equals("MLSD"));
 						closeDataSocket();
 						break;
 
@@ -328,6 +333,7 @@ public class FtpClientHandler implements Runnable {
 			Util.printYellowColor("\n会话超时，已断开连接。");
 			FileLogger.info("客户端连接超时：" + clientIp + "（上次活动时间：" + lastActivityAt + "）");
 		} catch (IOException e) {
+			if (closed) return;
 			Util.printRedColor("\n客户端通信失败：" + Util.describe(e));
 		} catch (Exception e) {
 			Util.printRedColor("\n出错了：" + Util.describe(e));
@@ -394,7 +400,8 @@ public class FtpClientHandler implements Runnable {
 	}
 
 	public String getCurrentUsername() {
-		return currentUser != null && currentUser.getProfile() != null ? currentUser.getUsername() : "-";
+		User user = currentUser;
+		return user.getProfile() == null ? "-" : user.getUsername();
 	}
 
 	public String getClientAddress() {
@@ -478,17 +485,29 @@ public class FtpClientHandler implements Runnable {
 	}
 
 	private void handleSiteCommand(String arg) {
-		if (arg == null || !arg.trim().equalsIgnoreCase("ACCESS")) {
+		String[] args = arg == null ? new String[0] : arg.trim().split(" ");
+		boolean access = args.length == 1 && args[0].equalsIgnoreCase("ACCESS");
+		boolean move = args.length == 5 && args[0].equalsIgnoreCase("MOVE");
+		if (!access && !move && !(args.length == 5 && args[0].equalsIgnoreCase("COPY"))) {
 			sendReply(504, "不支持该 SITE 参数。");
 			return;
 		}
-		UserProfile p = currentUser != null ? currentUser.getProfile() : null;
-		if (p == UserProfile.ADMINISTRADOR) {
-			sendReply(200, "RW ADMIN");
-		} else if (p == UserProfile.INTERMEDIO) {
-			sendReply(200, "RW");
-		} else {
-			sendReply(200, "RO");
+		// 从复制、剪切到实际粘贴之间，管理员可能已调整权限。
+		UserInfo info = userStore.findByUsername(getCurrentUsername());
+		if (info == null || !info.isEnabled() || info.getProfile() == null) {
+			currentUser = new User();
+			serverFunctions.clearPendingRename();
+			sendReply(421, "账号已停用或不存在，请重新连接。");
+			return;
+		}
+		currentUser.setProfile(info.getProfile());
+		boolean admin = info.getProfile() == UserProfile.ADMINISTRADOR;
+		if (access) {
+			String flags = admin ? "RW ADMIN" : info.getProfile() == UserProfile.INTERMEDIO ? "RW" : "RO";
+			sendReply(200, flags);
+		} else if (move ? checkAuthentication(UserProfile.ADMINISTRADOR)
+				: checkAuthentication(UserProfile.INTERMEDIO, UserProfile.ADMINISTRADOR)) {
+			new FileOperations(this).transfer(args, move, admin);
 		}
 	}
 
@@ -800,7 +819,13 @@ public class FtpClientHandler implements Runnable {
 
 	String rootDirectory() { return root; }
 
+	long connectedAt() { return connectedAt; }
+	long lastActivityAt() { return lastActivityAt; }
+	int clientPort() { return controlSocket.getPort(); }
+	boolean isClosed() { return closed; }
+
 	void close() {
+		closed = true;
 		closeQuietly(controlSocket);
 		closeQuietly(passiveDataSocket);
 		closeQuietly(dataConnection);

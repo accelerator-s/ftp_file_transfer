@@ -1,5 +1,7 @@
 package FTP.Client;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.prefs.Preferences;
 
 /** FTP 客户端本地偏好设置，通过 Java Preferences 持久化，不依赖外部配置文件。 */
@@ -15,12 +17,6 @@ final class ClientPrefs {
     private static final String KEY_REMEMBER_PWD = "client.remember.password";
     private static final String KEY_PWD_ENC = "client.default.password.enc";
     private static final String KEY_AUTO_CONNECT = "client.auto.connect";
-    private static final String KEY_LAST_HOST = "client.last.host";
-    private static final String KEY_LAST_PORT = "client.last.port";
-    private static final String KEY_LAST_USER = "client.last.user";
-    private static final String KEY_LAST_PASSIVE = "client.last.passive";
-    private static final String KEY_LAST_TLS = "client.last.tls";
-    private static final String KEY_LAST_PWD_ENC = "client.last.password.enc";
     private static final String KEY_PREVIEW_EXTERNAL = "client.preview.office.external";
     private static final String KEY_PREVIEW_MAX_MB = "client.preview.max.mb";
 
@@ -34,12 +30,6 @@ final class ClientPrefs {
     boolean rememberPassword = false;
     String savedPassword = "";
     boolean autoConnect = false;
-    String lastHost = "";
-    int lastPort = 2121;
-    String lastUser = "";
-    boolean lastPassive = true;
-    boolean lastTls = false;
-    String lastPassword = "";
     boolean previewOfficeExternal = false;
     int previewMaxMb = 20;
 
@@ -73,21 +63,13 @@ final class ClientPrefs {
         cfg.compactList = p.getBoolean(KEY_COMPACT, false);
         cfg.rememberPassword = p.getBoolean(KEY_REMEMBER_PWD, false);
         cfg.autoConnect = p.getBoolean(KEY_AUTO_CONNECT, false);
-        cfg.lastHost = p.get(KEY_LAST_HOST, "").trim();
-        int lp = p.getInt(KEY_LAST_PORT, cfg.defaultPort);
-        cfg.lastPort = (lp >= 1 && lp <= 65535) ? lp : 2121;
-        cfg.lastUser = p.get(KEY_LAST_USER, "").trim();
-        cfg.lastPassive = p.getBoolean(KEY_LAST_PASSIVE, cfg.passiveMode);
-        cfg.lastTls = p.getBoolean(KEY_LAST_TLS, cfg.tlsEnabled);
         cfg.previewOfficeExternal = p.getBoolean(KEY_PREVIEW_EXTERNAL, false);
         int maxMb = p.getInt(KEY_PREVIEW_MAX_MB, 20);
         cfg.previewMaxMb = (maxMb >= 1 && maxMb <= 200) ? maxMb : 20;
         if (cfg.rememberPassword) {
             cfg.savedPassword = PasswordVault.decrypt(p.get(KEY_PWD_ENC, ""));
-            cfg.lastPassword = PasswordVault.decrypt(p.get(KEY_LAST_PWD_ENC, ""));
         } else {
             cfg.savedPassword = "";
-            cfg.lastPassword = "";
         }
         return cfg;
     }
@@ -109,57 +91,34 @@ final class ClientPrefs {
         p.putInt(KEY_PREVIEW_MAX_MB, Math.max(1, Math.min(200, previewMaxMb)));
         if (rememberPassword) {
             putEncrypted(p, KEY_PWD_ENC, savedPassword);
-            putEncrypted(p, KEY_LAST_PWD_ENC, lastPassword);
         } else {
             savedPassword = "";
-            lastPassword = "";
-            p.remove(KEY_PWD_ENC);
-            p.remove(KEY_LAST_PWD_ENC);
-        }
-        flush(p);
-    }
-
-    void saveLastConnection(String host, int port, String user, boolean passive, boolean tls, String password, boolean remember) {
-        this.rememberPassword = remember;
-        this.lastHost = host == null ? "" : host.trim();
-        this.lastPort = (port >= 1 && port <= 65535) ? port : 2121;
-        this.lastUser = user == null ? "" : user.trim();
-        this.lastPassive = passive;
-        this.lastTls = tls;
-        Preferences p = node();
-        p.put(KEY_LAST_HOST, lastHost);
-        p.putInt(KEY_LAST_PORT, lastPort);
-        p.put(KEY_LAST_USER, lastUser);
-        p.putBoolean(KEY_LAST_PASSIVE, lastPassive);
-        p.putBoolean(KEY_LAST_TLS, lastTls);
-        p.putBoolean(KEY_REMEMBER_PWD, rememberPassword);
-        if (rememberPassword) {
-            this.lastPassword = password == null ? "" : password;
-            this.savedPassword = this.lastPassword;
-            putEncrypted(p, KEY_LAST_PWD_ENC, this.lastPassword);
-            putEncrypted(p, KEY_PWD_ENC, this.savedPassword);
-        } else {
-            this.lastPassword = "";
-            this.savedPassword = "";
-            p.remove(KEY_LAST_PWD_ENC);
             p.remove(KEY_PWD_ENC);
         }
         flush(p);
     }
 
-    void clearSavedPasswords() {
-        this.rememberPassword = false;
-        this.savedPassword = "";
-        this.lastPassword = "";
-        Preferences p = node();
-        p.putBoolean(KEY_REMEMBER_PWD, false);
-        p.remove(KEY_PWD_ENC);
-        p.remove(KEY_LAST_PWD_ENC);
-        flush(p);
+    static List<ServerLogin> savedServers() {
+        Preferences servers = node().node("servers");
+        List<ServerLogin> logins = new ArrayList<>();
+        int count = servers.getInt("count", 0);
+        for (int i = 0; i < count; i++) logins.add(ServerLogin.read(servers.node(String.valueOf(i))));
+        return logins;
     }
 
-    boolean hasLastServer() {
-        return lastHost != null && !lastHost.isEmpty();
+    static void saveServers(List<ServerLogin> logins) {
+        Preferences servers = node().node("servers");
+        int count = servers.getInt("count", 0);
+        for (int i = 0; i < logins.size(); i++) logins.get(i).write(servers.node(String.valueOf(i)));
+        for (int i = logins.size(); i < count; i++) {
+            try {
+                servers.node(String.valueOf(i)).removeNode();
+            } catch (java.util.prefs.BackingStoreException ex) {
+                throw new IllegalStateException("无法删除连接信息。", ex);
+            }
+        }
+        servers.putInt("count", logins.size());
+        flush(servers);
     }
 
     private static void putEncrypted(Preferences p, String key, String value) {

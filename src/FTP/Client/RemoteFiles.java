@@ -5,14 +5,15 @@ import org.apache.commons.net.ftp.*;
 import org.apache.commons.net.io.CopyStreamAdapter;
 import java.io.*;
 import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.IntConsumer;
 
 /** 图形客户端的单个 FTP 会话。所有调用由窗口串行提交到后台。 */
 final class RemoteFiles {
     private final FTPClient ftp;
-    private boolean canWrite = true;
-    private boolean canManageDirs = true;
+    private volatile boolean canWrite;
+    private volatile boolean canManageDirs;
 
     RemoteFiles(boolean tls) {
         if (tls) {
@@ -50,29 +51,23 @@ final class RemoteFiles {
         require(ftp.setFileType(FTP.BINARY_FILE_TYPE));
         if (passive) ftp.enterLocalPassiveMode();
         else ftp.enterLocalActiveMode();
-        // 查询服务端权限（第三方服务端不支持时默认允许尝试并由服务端返回码兜底）
-        canWrite = true;
-        canManageDirs = true;
-        try {
-            int code = ftp.sendCommand("SITE", "ACCESS");
-            if (FTPReply.isPositiveCompletion(code)) {
-                String reply = ftp.getReplyString();
-                if (reply != null) {
-                    String[] tokens = reply.trim().toUpperCase(Locale.ROOT).split("\\s+");
-                    Set<String> flags = new HashSet<>(Arrays.asList(tokens));
-                    if (flags.contains("RO")) {
-                        canWrite = false;
-                        canManageDirs = false;
-                    } else if (flags.contains("RW")) {
-                        canWrite = true;
-                        canManageDirs = flags.contains("ADMIN");
-                    }
-                }
-            }
-        } catch (IOException ignored) {
-            canWrite = true;
-            canManageDirs = true;
-        }
+        readAccess();
+    }
+
+    private void readAccess() throws IOException {
+        require(FTPReply.isPositiveCompletion(ftp.sendCommand("SITE", "ACCESS")));
+        String access = ftp.getReplyString().trim();
+        canManageDirs = access.equals("200 RW ADMIN");
+        canWrite = canManageDirs || access.equals("200 RW");
+    }
+
+    boolean permits(boolean move, boolean directory) {
+        return canWrite && (!(move || directory) || canManageDirs);
+    }
+
+    void checkAccess(boolean move, boolean directory) throws IOException {
+        readAccess();
+        if (!permits(move, directory)) throw new IOException("账号权限已改变，无法继续操作。");
     }
 
     boolean canWrite() {
@@ -208,7 +203,15 @@ final class RemoteFiles {
     }
 
     FTPFile[] list() throws IOException {
-        FTPFile[] files = ftp.listFiles();
+        readAccess();
+        return list(null);
+    }
+
+    FTPFile[] list(String directory) throws IOException {
+        if (directory != null) {
+            for (String part : parts(directory)) validate(part);
+        }
+        FTPFile[] files = ftp.mlistDir(directory);
         require(FTPReply.isPositiveCompletion(ftp.getReplyCode()));
         return Arrays.stream(files).filter(f -> !f.getName().equals(".") && !f.getName().equals(".."))
                 .sorted(Comparator.comparing(FTPFile::isDirectory).reversed()
@@ -216,7 +219,35 @@ final class RemoteFiles {
                 .toArray(FTPFile[]::new);
     }
 
-    // 本项目的服务端只接受相对 CWD。先回退至公共父目录，再逐层进入。
+    static String version(FTPFile file) {
+        String line = file.getRawListing();
+        String prefix = "X.version=";
+        if (line == null || !line.startsWith(prefix)) return null;
+        int end = line.indexOf(';');
+        return end == prefix.length() + 36 ? line.substring(prefix.length(), end) : null;
+    }
+
+    private static String encode(String path) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(path.getBytes(StandardCharsets.UTF_8));
+    }
+
+    void transfer(boolean move, String source, FTPFile file, String destination, FTPFile replace) throws IOException {
+        if (!permits(move, file.isDirectory())) throw new IOException("权限不足。");
+        String original = version(file), existing = replace == null ? "-" : version(replace);
+        if (original == null || existing == null) throw new IOException("无法确认文件是否已更改，请刷新后重试。");
+        String args = (move ? "MOVE " : "COPY ") + original + " " + existing + " "
+                + encode(source) + " " + encode(destination);
+        if (args.length() > 4089) throw new IOException("路径太长，请缩短文件夹名称。");
+        int timeout = ftp.getSoTimeout();
+        try {
+            ftp.setSoTimeout(300_000);
+            require(FTPReply.isPositiveCompletion(ftp.sendCommand("SITE", args)));
+        } finally {
+            if (ftp.isConnected()) ftp.setSoTimeout(timeout);
+        }
+    }
+
+    // 先回退至公共父目录，再逐层进入。
     void go(String target) throws IOException {
         String[] from = parts(path()), to = parts(target);
         int common = 0;

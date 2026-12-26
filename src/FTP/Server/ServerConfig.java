@@ -22,6 +22,9 @@ import java.util.prefs.Preferences;
  * 管理 FTP 服务端配置，通过 Java Preferences 持久化，全部由 GUI 配置，不依赖外部配置文件。
  */
 public class ServerConfig {
+    // 同一站点各会话共用，只锁定文件变更的最后一步，不锁定网络传输和复制过程。
+    final Object fileChanges = new Object();
+
     public static final String TLS_BOTH = "TLSv1.2,TLSv1.3";
     public static final String TLS_13 = "TLSv1.3";
     public static final String TLS_12 = "TLSv1.2";
@@ -51,7 +54,11 @@ public class ServerConfig {
     private boolean passwordPolicyEnabled;
     private int maxUploadMb;
     private int maxTransferKbps;
-    private boolean ipFilterEnabled;
+    public static final String IP_FILTER_NONE = "none";
+    public static final String IP_FILTER_ALLOW = "allow";
+    public static final String IP_FILTER_BLOCK = "block";
+
+    private String ipFilterMode;
     private String ipAllowlist;
     private String ipBlocklist;
 
@@ -90,7 +97,7 @@ public class ServerConfig {
         this.passwordPolicyEnabled = true;
         this.maxUploadMb = 100;
         this.maxTransferKbps = 0;
-        this.ipFilterEnabled = false;
+        this.ipFilterMode = IP_FILTER_NONE;
         this.ipAllowlist = "";
         this.ipBlocklist = "";
 
@@ -174,9 +181,17 @@ public class ServerConfig {
         passwordPolicyEnabled = p.getBoolean("ftp.password.policy.enabled", true);
         maxUploadMb = Math.max(0, p.getInt("ftp.max.upload.mb", 100));
         maxTransferKbps = Math.max(0, p.getInt("ftp.max.transfer.kbps", 0));
-        ipFilterEnabled = p.getBoolean("ftp.ip.filter.enabled", false);
         ipAllowlist = p.get("ftp.ip.allowlist", "").trim();
         ipBlocklist = p.get("ftp.ip.blocklist", "").trim();
+        String storedMode = p.get("ftp.ip.filter.mode", "").trim();
+        if (storedMode.isEmpty()) {
+            boolean legacyEnabled = p.getBoolean("ftp.ip.filter.enabled", false);
+            if (legacyEnabled && hasIpEntry(ipBlocklist)) ipFilterMode = IP_FILTER_BLOCK;
+            else if (legacyEnabled && hasIpEntry(ipAllowlist)) ipFilterMode = IP_FILTER_ALLOW;
+            else ipFilterMode = IP_FILTER_NONE;
+        } else {
+            ipFilterMode = normalizeIpFilterMode(storedMode);
+        }
 
         tlsEnabled = p.getBoolean("ftp.tls.enabled", false);
         tlsKeystorePath = p.get("ftp.tls.keystore.path", "").trim();
@@ -190,6 +205,74 @@ public class ServerConfig {
         logMaxBackupFiles = p.getInt("ftp.log.max.backups", 3);
 
         validateAndLoadTls();
+    }
+
+    static String normalizeIpFilterMode(String raw) {
+        if (IP_FILTER_ALLOW.equalsIgnoreCase(raw == null ? "" : raw.trim())) return IP_FILTER_ALLOW;
+        if (IP_FILTER_BLOCK.equalsIgnoreCase(raw == null ? "" : raw.trim())) return IP_FILTER_BLOCK;
+        return IP_FILTER_NONE;
+    }
+
+    private static boolean hasIpEntry(String raw) {
+        if (raw == null) return false;
+        for (String part : raw.split("[,，\\r\\n]+")) {
+            if (!part.trim().isEmpty()) return true;
+        }
+        return false;
+    }
+
+    synchronized boolean allows(String address) {
+        if (IP_FILTER_ALLOW.equals(ipFilterMode)) {
+            return SecurityUtil.isIpAllowed(address, ipAllowlist, "");
+        }
+        if (IP_FILTER_BLOCK.equals(ipFilterMode)) {
+            return SecurityUtil.isIpAllowed(address, "", ipBlocklist);
+        }
+        return true;
+    }
+
+    // 站点运行时只更新 IP 规则，不重新加载 TLS 或覆盖其他设置。
+    synchronized void saveIpRules(String mode, String allow, String block) throws IOException {
+        String normalizedMode = normalizeIpFilterMode(mode);
+        validateIpRules(normalizedMode, allow, block);
+        Preferences p = prefs();
+        writeIpRules(p, normalizedMode, allow, block);
+        try {
+            p.flush();
+        } catch (java.util.prefs.BackingStoreException ex) {
+            throw new IOException("保存 IP 名单失败，" + Util.describe(ex), ex);
+        }
+        ipAllowlist = allow;
+        ipBlocklist = block;
+        ipFilterMode = normalizedMode;
+    }
+
+    private static void writeIpRules(Preferences p, String mode, String allow, String block) {
+        String normalizedMode = normalizeIpFilterMode(mode);
+        p.put("ftp.ip.filter.mode", normalizedMode);
+        p.putBoolean("ftp.ip.filter.enabled", !IP_FILTER_NONE.equals(normalizedMode));
+        p.put("ftp.ip.allowlist", allow);
+        p.put("ftp.ip.blocklist", block);
+    }
+
+    static void validateIpRules(String mode, String allow, String block) throws IOException {
+        String normalizedMode = normalizeIpFilterMode(mode);
+        if (allow.length() > Preferences.MAX_VALUE_LENGTH || block.length() > Preferences.MAX_VALUE_LENGTH)
+            throw new IOException("IP 名单过长，请缩短后再保存。");
+        if (IP_FILTER_ALLOW.equals(normalizedMode)) {
+            if (!hasIpEntry(allow)) throw new IOException("启用白名单时，请至少填写一个 IP 或网段。");
+            String err = SecurityUtil.validateIpList(allow);
+            if (err != null) throw new IOException("IP 白名单配置错误，" + err);
+        } else if (IP_FILTER_BLOCK.equals(normalizedMode)) {
+            if (!hasIpEntry(block)) throw new IOException("启用黑名单时，请至少填写一个 IP 或网段。");
+            String err = SecurityUtil.validateIpList(block);
+            if (err != null) throw new IOException("IP 黑名单配置错误，" + err);
+        } else {
+            String err = SecurityUtil.validateIpList(allow);
+            if (err != null) throw new IOException("IP 白名单配置错误，" + err);
+            err = SecurityUtil.validateIpList(block);
+            if (err != null) throw new IOException("IP 黑名单配置错误，" + err);
+        }
     }
 
     public void saveToPreferences() throws IOException {
@@ -218,9 +301,7 @@ public class ServerConfig {
         p.putBoolean("ftp.password.policy.enabled", passwordPolicyEnabled);
         p.putInt("ftp.max.upload.mb", maxUploadMb);
         p.putInt("ftp.max.transfer.kbps", maxTransferKbps);
-        p.putBoolean("ftp.ip.filter.enabled", ipFilterEnabled);
-        p.put("ftp.ip.allowlist", ipAllowlist);
-        p.put("ftp.ip.blocklist", ipBlocklist);
+        writeIpRules(p, ipFilterMode, ipAllowlist, ipBlocklist);
 
         p.putBoolean("ftp.tls.enabled", tlsEnabled);
         p.put("ftp.tls.keystore.path", tlsKeystorePath);
@@ -290,10 +371,7 @@ public class ServerConfig {
         if (maxTransferKbps < 0) {
             throw new IOException("传输限速不能为负数。");
         }
-        String allowErr = SecurityUtil.validateIpList(ipAllowlist);
-        if (allowErr != null) throw new IOException("IP 白名单配置错误，" + allowErr);
-        String blockErr = SecurityUtil.validateIpList(ipBlocklist);
-        if (blockErr != null) throw new IOException("IP 黑名单配置错误，" + blockErr);
+        validateIpRules(ipFilterMode, ipAllowlist, ipBlocklist);
 
         sslContext = null;
         if (tlsRequired && !tlsEnabled) {
@@ -373,7 +451,10 @@ public class ServerConfig {
     public int getMaxUploadMb() { return maxUploadMb; }
     public long getMaxUploadBytes() { return maxUploadMb <= 0 ? 0L : maxUploadMb * 1024L * 1024L; }
     public int getMaxTransferKbps() { return maxTransferKbps; }
-    public boolean isIpFilterEnabled() { return ipFilterEnabled; }
+    public String getIpFilterMode() { return ipFilterMode; }
+    public boolean isIpFilterEnabled() { return !IP_FILTER_NONE.equals(ipFilterMode); }
+    public boolean isIpAllowlistEnabled() { return IP_FILTER_ALLOW.equals(ipFilterMode); }
+    public boolean isIpBlocklistEnabled() { return IP_FILTER_BLOCK.equals(ipFilterMode); }
     public String getIpAllowlist() { return ipAllowlist; }
     public String getIpBlocklist() { return ipBlocklist; }
 
@@ -386,7 +467,7 @@ public class ServerConfig {
     public void setPasswordPolicyEnabled(boolean v) { this.passwordPolicyEnabled = v; }
     public void setMaxUploadMb(int v) { this.maxUploadMb = v; }
     public void setMaxTransferKbps(int v) { this.maxTransferKbps = v; }
-    public void setIpFilterEnabled(boolean v) { this.ipFilterEnabled = v; }
+    public void setIpFilterMode(String mode) { this.ipFilterMode = normalizeIpFilterMode(mode); }
     public void setIpAllowlist(String v) { this.ipAllowlist = v == null ? "" : v.trim(); }
     public void setIpBlocklist(String v) { this.ipBlocklist = v == null ? "" : v.trim(); }
 

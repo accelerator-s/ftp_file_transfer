@@ -26,8 +26,8 @@ import static FTP.Util.ShellIcon.*;
 public class ServerGUI extends JFrame {
     private static final String PREF_CLOSE_ACTION = "close.action";
     private static final String CLOSE_ASK = "ask", CLOSE_TRAY = "tray", CLOSE_EXIT = "exit";
-    private static final String[] TITLES = {"FTP 站点", "FTP 用户", "服务器日志"};
-    private static final ShellIcon[] SYMBOLS = {SITE, USERS, LOG};
+    private static final String[] TITLES = {"FTP 站点", "FTP 用户", "连接管理", "服务器日志"};
+    private static final ShellIcon[] SYMBOLS = {SITE, USERS, NETWORK, LOG};
     private static final Color LINE = new Color(0xaab8c8), STRIP = new Color(0xe5edf7);
     private final Preferences prefs = Preferences.userNodeForPackage(ServerGUI.class);
     private final TraySupport tray;
@@ -72,6 +72,7 @@ public class ServerGUI extends JFrame {
     }
 
     private FtpServer server;
+    private final ConnectionPanel connections = new ConnectionPanel(() -> server, () -> config, status::setText);
     private boolean listening, stopping, again, restarting, exiting, loadingLog;
     private long lastModified = -1, lastSize = -1;
     private String boundDb;
@@ -102,7 +103,8 @@ public class ServerGUI extends JFrame {
         views.add(overview(), TITLES[0]);
         views.add(users, TITLES[1]);
         logTable.setAutoCreateRowSorter(true);
-        views.add(scroll(logTable), TITLES[2]);
+        views.add(connections, TITLES[2]);
+        views.add(scroll(logTable), TITLES[3]);
         center.add(views);
         JPanel right = panel(new BorderLayout(), PAPER);
         right.add(heading("操作"), BorderLayout.NORTH);
@@ -161,6 +163,7 @@ public class ServerGUI extends JFrame {
         view.setMnemonic('V');
         help.setMnemonic('H');
         file.add(item("站点设置…", SETTINGS, () -> settings(0)));
+        file.add(item("IP 黑白名单…", LOCK, () -> connections.editRules(null)));
         file.add(item("配置向导…", START, () -> runWizard(false)));
         file.add(item("窗口与托盘设置…", SETTINGS, this::openTraySettings));
         if (tray.isInstalled()) {
@@ -196,8 +199,7 @@ public class ServerGUI extends JFrame {
         nav.setMinimumSize(new Dimension(px(135), px(100)));
         nav.add(heading("连接"), BorderLayout.NORTH);
         local.add(site);
-        site.add(new DefaultMutableTreeNode(TITLES[1]));
-        site.add(new DefaultMutableTreeNode(TITLES[2]));
+        for (int i = 1; i < TITLES.length; i++) site.add(new DefaultMutableTreeNode(TITLES[i]));
         tree.setRowHeight(px(27));
         tree.setShowsRootHandles(true);
         tree.setCellRenderer(new DefaultTreeCellRenderer() {
@@ -238,13 +240,14 @@ public class ServerGUI extends JFrame {
     private JPanel overview() {
         JPanel home = panel(new BorderLayout(), PAPER);
         JPanel top = panel(new BorderLayout(), PAPER);
-        JPanel features = pad(panel(new GridLayout(1, 6, 3, 0), PAPER), 9, 6);
+        JPanel features = pad(panel(new GridLayout(1, 0, 3, 0), PAPER), 9, 6);
         features.add(button("基本设置", SETTINGS, 35, () -> settings(0)));
         features.add(button("连接限制", NETWORK, 35, () -> settings(1)));
         features.add(button("SSL 设置", LOCK, 35, () -> settings(2)));
         features.add(button("安全防护", LOCK, 35, () -> settings(3)));
         features.add(button("FTP 用户", USERS, 35, () -> showPage(1, true)));
-        features.add(button("服务器日志", LOG, 35, () -> showPage(2, true)));
+        features.add(button("连接管理", NETWORK, 35, () -> showPage(2, true)));
+        features.add(button("服务器日志", LOG, 35, () -> showPage(3, true)));
         top.add(section("FTP"), BorderLayout.NORTH);
         top.add(features);
         top.add(section("站点信息"), BorderLayout.SOUTH);
@@ -324,6 +327,13 @@ public class ServerGUI extends JFrame {
             users.reload();
         }
         if (page == 2) {
+            items.add(section("管理连接"));
+            items.add(connections.kick);
+            items.add(connections.block);
+            items.add(connections.allow);
+            status.setText("连接管理");
+        }
+        if (page == 3) {
             status.setText("服务器日志（最多显示最近 500 条）");
             items.add(section("服务器日志"));
             items.add(button("打开日志文件夹", FOLDER, 17, () -> browse("logs")));
@@ -335,9 +345,11 @@ public class ServerGUI extends JFrame {
         items.add(section("编辑站点"));
         items.add(edit);
         items.add(guard);
+        items.add(connections.rules);
+        if (page != 2) items.add(button("连接管理", NETWORK, 17, () -> showPage(2, true)));
         items.add(button("打开共享目录", FOLDER, 17, () -> browse(config.getRootDirectory())));
         if (page != 1) items.add(button("FTP 用户", USERS, 17, () -> showPage(1, true)));
-        if (page != 2) items.add(button("查看日志", LOG, 17, () -> showPage(2, true)));
+        if (page != 3) items.add(button("查看日志", LOG, 17, () -> showPage(3, true)));
         items.add(section("常用操作"));
         items.add(button("刷新", REFRESH, 17, this::refresh));
         items.add(button("托盘与关闭设置…", SETTINGS, 17, this::openTraySettings));
@@ -428,6 +440,7 @@ public class ServerGUI extends JFrame {
         stop.setEnabled(st == ServerState.RUNNING);
         restart.setEnabled(st == ServerState.RUNNING);
         String state = st.text;
+        if (page == 2) connections.refresh();
         int active = server == null ? 0 : server.connections();
         String count = active + "（上限 " + config.getMaxConnections() + "）";
         indicator.setText(state + "     " + config.getBindAddress() + ":" + config.getControlPort() + "     连接 " + count);
@@ -463,7 +476,8 @@ public class ServerGUI extends JFrame {
         if (!config.isActiveModeAllowed()) guards.add("禁用主动模式");
         if (config.isSymlinkDeny()) guards.add("禁符号链接");
         if (config.isPasswordPolicyEnabled()) guards.add("密码策略");
-        if (config.isIpFilterEnabled()) guards.add("IP名单");
+        if (config.isIpAllowlistEnabled()) guards.add("IP白名单");
+        else if (config.isIpBlocklistEnabled()) guards.add("IP黑名单");
         if (config.getMaxUploadMb() > 0) guards.add("上传≤" + config.getMaxUploadMb() + "MB");
         values[7].setText(guards.isEmpty() ? "未启用" : String.join("、", guards));
         long timeout = config.getSessionTimeout();
@@ -520,7 +534,8 @@ public class ServerGUI extends JFrame {
                 TraySupport.MenuEntry.separator(),
                 TraySupport.MenuEntry.action("FTP 站点主页", SITE, true, () -> { tray.restoreWindow(); showPage(0, true); }),
                 TraySupport.MenuEntry.action("FTP 用户", USERS, true, () -> { tray.restoreWindow(); showPage(1, true); }),
-                TraySupport.MenuEntry.action("服务器日志", LOG, true, () -> { tray.restoreWindow(); showPage(2, true); }),
+                TraySupport.MenuEntry.action("连接管理", NETWORK, true, () -> { tray.restoreWindow(); showPage(2, true); }),
+                TraySupport.MenuEntry.action("服务器日志", LOG, true, () -> { tray.restoreWindow(); showPage(3, true); }),
                 TraySupport.MenuEntry.separator(),
                 TraySupport.MenuEntry.action("启动站点", START, start.isEnabled(), this::start),
                 TraySupport.MenuEntry.action("停止站点", STOP, stop.isEnabled(), () -> stop(false, false)),

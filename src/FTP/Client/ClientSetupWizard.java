@@ -58,7 +58,7 @@ final class ClientSetupWizard {
         // 1. 默认服务器
         JTextField hostField = field(new JTextField(prefs.defaultHost));
         JSpinner portSpin = spinner(prefs.defaultPort, 1, 65535, 1);
-        portSpin.setPreferredSize(new Dimension(px(110), px(25)));
+        portSpin.setPreferredSize(new Dimension(px(110), px(28)));
         JPanel portWrap = panel(new FlowLayout(FlowLayout.LEFT, 0, 0), null);
         portWrap.add(portSpin);
         JComboBox<String> modeCombo = new JComboBox<>(new String[] {"被动模式", "主动模式"});
@@ -85,7 +85,7 @@ final class ClientSetupWizard {
         };
         rememberBox.addActionListener(e -> syncPassEnabled.run());
         syncPassEnabled.run();
-        JCheckBox autoConnectBox = new JCheckBox("启动时自动连接上次的服务器", prefs.autoConnect);
+        JCheckBox autoConnectBox = new JCheckBox("启动时恢复上次连接的所有服务器", prefs.autoConnect);
         autoConnectBox.setOpaque(false);
         JPanel s2 = formContainer(
                 compactRow("默认用户名", userField),
@@ -213,7 +213,6 @@ final class ClientSetupWizard {
                 java.util.Arrays.fill(pw, '\0');
             } else {
                 prefs.savedPassword = "";
-                prefs.lastPassword = "";
             }
             prefs.autoConnect = autoConnectBox.isSelected();
             prefs.passiveMode = modeCombo.getSelectedIndex() == 0;

@@ -499,6 +499,16 @@ public final class WinUI {
         MouseAdapter listener = new MouseAdapter() {
             private void update(MouseEvent e) {
                 int row = e == null ? -1 : tree.getRowForLocation(e.getX(), e.getY());
+                // 展开箭头在节点渲染区域外，按当前缩放和节点缩进计算命中范围。
+                if (row < 0 && e != null) {
+                    int near = tree.getClosestRowForLocation(e.getX(), e.getY());
+                    Rectangle bounds = near < 0 ? null : tree.getRowBounds(near);
+                    if (bounds != null && e.getY() >= bounds.y && e.getY() < bounds.y + bounds.height
+                            && e.getX() >= bounds.x - px(20) && e.getX() < bounds.x
+                            && !tree.getModel().isLeaf(tree.getPathForRow(near).getLastPathComponent())) {
+                        row = near;
+                    }
+                }
                 int old = hoverRow(tree);
                 if (row != old) {
                     tree.putClientProperty("winui.hoverRow", row);
@@ -669,7 +679,48 @@ public final class WinUI {
         s.setBorder(BorderFactory.createEmptyBorder());
         s.getViewport().setBackground(PAPER);
         s.setMinimumSize(new Dimension(px(60), px(55)));
+        s.getVerticalScrollBar().setUnitIncrement(px(24));
         return s;
+    }
+
+    /** 宽度始终贴合视口的滚动面板，避免长路径输入框撑出水平滚动条并截断右侧按钮。 */
+    public static JScrollPane scrollFitWidth(Component c) {
+        JPanel wrap = new FitWidthPanel(new BorderLayout(), PAPER);
+        wrap.add(c, BorderLayout.NORTH);
+        JScrollPane s = scroll(wrap);
+        s.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        s.getViewport().setBackground(PAPER);
+        return s;
+    }
+
+    private static final class FitWidthPanel extends JPanel implements Scrollable {
+        FitWidthPanel(LayoutManager layout, Color bg) {
+            super(layout);
+            setOpaque(bg != null);
+            if (bg != null) setBackground(bg);
+        }
+
+        @Override public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return px(24);
+        }
+
+        @Override public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return orientation == SwingConstants.VERTICAL
+                    ? Math.max(px(48), visibleRect.height - px(24))
+                    : visibleRect.width;
+        }
+
+        @Override public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override public boolean getScrollableTracksViewportHeight() {
+            return false;
+        }
     }
 
     public static JSplitPane split(int direction, Component a, Component b, int offset, double weight) {
@@ -723,7 +774,34 @@ public final class WinUI {
     }
 
     public static JTable table(TableModel model, int... widths) {
-        JTable t = new JTable(model);
+        JTable t = new JTable(model) {
+            private int addedRow = -1;
+
+            @Override protected void processMouseEvent(MouseEvent e) {
+                // Swing 多选表默认只能拖动已选行。在 UI 判断拖动手势前选中新按下的行。
+                if (e.getID() == MouseEvent.MOUSE_PRESSED) {
+                    addedRow = -1;
+                    if (getDragEnabled() && isEnabled() && SwingUtilities.isLeftMouseButton(e)
+                            && !e.isShiftDown() && !e.isPopupTrigger()) {
+                        int row = rowAtPoint(e.getPoint());
+                        if (row >= 0 && !isRowSelected(row)) {
+                            if (e.isControlDown() || e.isMetaDown()) {
+                                addedRow = row;
+                                addRowSelectionInterval(row, row);
+                            } else setRowSelectionInterval(row, row);
+                        }
+                    }
+                }
+                super.processMouseEvent(e);
+                if (e.getID() == MouseEvent.MOUSE_RELEASED) addedRow = -1;
+            }
+
+            @Override public void changeSelection(int row, int column, boolean toggle, boolean extend) {
+                // Ctrl/Cmd 点选已在按下时处理，松开时不能再反选一次。
+                if (row == addedRow && toggle && !extend && isRowSelected(row)) return;
+                super.changeSelection(row, column, toggle, extend);
+            }
+        };
         t.setShowGrid(false);
         t.setFillsViewportHeight(true);
         t.setBackground(PAPER);

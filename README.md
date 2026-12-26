@@ -1,6 +1,7 @@
 # FTP文件传输助手
 
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-v1.3.0-blue.svg)](pom.xml)
 [![Java](https://img.shields.io/badge/Java-8%2B-orange.svg)](https://www.oracle.com/java/)
 [![Apache Commons Net](https://img.shields.io/badge/Commons--Net-3.11.1-blue.svg)](https://commons.apache.org/proper/commons-net/)
 
@@ -26,15 +27,17 @@
 ### 服务端
 
 - **并发处理**：基于线程池（`ExecutorService`）处理多客户端并发连接，支持总连接数、单 IP 连接数与超时控制。
+- **连接管理**：提供实时连接管理页面，可查看已连接客户端的用户名、IP、端口、协议（FTP/FTPS）、连接时间与最后活动时间，支持手动踢出指定连接及右键/工具栏快捷加入 IP 黑/白名单并立即对现有连接生效。
 - **用户认证与 RBAC**：支持 SQLite（默认）和 TXT 文件存储账号，密码以 bcrypt 哈希保存，提供 `BASICO`（只读）、`INTERMEDIO`（读写）、`ADMINISTRADOR`（完全权限）三级权限。
 - **FTPS (TLS)**：遵循 RFC 4217，支持显式 FTPS（`AUTH TLS`、`PBSZ 0`、`PROT P`），仅允许 TLS 1.2 和 TLS 1.3。
-- **安全防护**：内置登录失败限流、被动模式数据 IP 校验、主动模式开关、符号链接禁止、密码强度校验、上传大小上限、单连接限速及 IP/CIDR 黑白名单。
+- **安全防护**：内置登录失败限流、被动模式数据 IP 校验、主动模式开关、符号链接禁止、密码强度校验、上传大小上限、单连接限速及 IP/CIDR 黑白名单（支持单选启用白名单或黑名单，也可同时关闭）。
 - **日志与管理**：支持图形化管理站点、账号与实时日志（完整日志写入 `logs/ftp-server.log`）。
 - **传输模式**：支持被动模式（默认推荐）和主动模式。
 - **支持的 FTP 命令**：`AUTH TLS`、`PBSZ`、`PROT`、`USER`、`PASS`、`SYST`、`FEAT`、`OPTS UTF8`、`NOOP`、`PASV`、`PORT`、`LIST`、`STOR`、`RETR`、`SIZE`、`MDTM`、`DELE`、`MKD`、`RMD`、`RNFR`、`RNTO`、`CWD`、`CDUP`、`PWD`、`QUIT`。
 
 ### 客户端
 
+- **多服务端连接**：支持通过 **文件 → 新建连接…** 弹窗同时连接多个 FTP/FTPS 服务器，并在 **文件** 菜单中快速切换；各连接独立维护当前目录、浏览历史、搜索筛选条件与剪贴板，支持在设置中开启启动时自动恢复上次连接的所有服务器。
 - **远程文件管理**：支持连接/断开、上传、下载、多选批量下载与删除、新建文件夹、重命名、复制路径、查看属性、排序、当前目录筛选及刷新。
 - **只读文件预览**：双击文件可预览文本、代码、Markdown、CSV/TSV、常见图片及 OOXML 文档（`docx`/`xlsx`/`pptx`）；其他文件支持另存到本机或调用系统程序打开（仅限安全白名单格式）。
 - **常用快捷键**：`Ctrl+L` 编辑地址、`Alt+←`/`Alt+→`/`Alt+↑` 导航、`Ctrl+F` 筛选、`F5` 刷新、`F2` 重命名、`Delete` 删除、`Ctrl+Shift+N` 新建文件夹。
@@ -68,6 +71,9 @@ ftp_file_transfer/
 │   │   ├── ClientPrefs.java          # 客户端偏好设置
 │   │   ├── ClientSettings.java       # 客户端设置窗口
 │   │   ├── ClientSetupWizard.java    # 客户端首次启动向导
+│   │   ├── NewConnectionDialog.java  # 新建连接弹窗
+│   │   ├── ServerLogin.java          # 连接参数与凭据封装
+│   │   ├── FileTransfer.java         # 剪切/复制/粘贴任务规划
 │   │   ├── FilePreviewWindow.java    # 只读文件预览窗口
 │   │   ├── PreviewParsers.java       # 文档/表格/编码解析
 │   │   ├── PasswordVault.java        # 本地密码加密保存
@@ -78,8 +84,11 @@ ftp_file_transfer/
 │   │   ├── ServerSetupWizard.java    # 服务端首次启动向导
 │   │   ├── SiteSettings.java         # 站点设置窗口
 │   │   ├── ServerConfig.java         # 服务端设置与校验
+│   │   ├── ConnectionPanel.java      # 在线连接管理页面
+│   │   ├── IpRulesDialog.java        # IP 黑白名单设置窗口
 │   │   ├── FtpClientHandler.java     # 单连接协议处理器
 │   │   ├── ServerFunctions.java      # FTP 命令实现
+│   │   ├── FileOperations.java       # 服务端文件复制与移动
 │   │   ├── LoginThrottle.java        # 登录失败限流
 │   │   ├── UserPanel.java            # 账号管理页面
 │   │   ├── UserStore.java            # 用户存储接口
@@ -192,7 +201,7 @@ java -cp "bin:lib/*" FTP.Client.ClientGUI
 | 安全防护 | 密码强度策略 | 开启 | 创建或修改账号时校验密码格式 |
 | 安全防护 | 单文件上传上限（MB） | `100` | `0` 为不限 |
 | 安全防护 | 单连接限速（KB/s） | `0` | `0` 为不限 |
-| 安全防护 | IP 黑白名单 | 关闭 | 支持逗号分隔的 IP/CIDR 列表 |
+| 安全防护 | IP 黑白名单 | 关闭 | 支持单选启用白名单或黑名单（IPv4/IPv6 或 CIDR 网段） |
 
 ### 启用 FTPS (TLS)
 
