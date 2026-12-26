@@ -66,8 +66,8 @@ build_one() {
     main_jar="ftp_file_transfer.jar"
     main_class="FTP.Client.ClientGUI"
     pkg_name="ftp-file-transfer-client"
-    display_name="FTP File Transfer Client"
-    desc="FTP/FTPS file transfer client with remote management and preview"
+    display_name="FTP文件传输助手 客户端"
+    desc="用于浏览、上传和下载文件的 FTP/FTPS 客户端"
     if [[ "${pkg_type}" == "dmg" ]]; then
       icon_path="${ROOT_DIR}/packaging/icons/client.icns"
     else
@@ -78,8 +78,8 @@ build_one() {
     main_jar="ftp_file_transfer-server.jar"
     main_class="FTP.Server.FtpServer"
     pkg_name="ftp-file-transfer-server"
-    display_name="FTP File Transfer Server"
-    desc="FTP/FTPS file transfer server with RBAC, TLS and security controls"
+    display_name="FTP文件传输助手 服务端"
+    desc="支持权限控制与 FTPS 加密的 FTP 服务端"
     if [[ "${pkg_type}" == "dmg" ]]; then
       icon_path="${ROOT_DIR}/packaging/icons/server.icns"
     else
@@ -88,8 +88,9 @@ build_one() {
   fi
 
   local work_out="${TMP_OUT}/${role}-${pkg_type}"
-  rm -rf "${work_out}"
-  mkdir -p "${work_out}"
+  local res_dir="${TMP_OUT}/res-${role}-${pkg_type}"
+  rm -rf "${work_out}" "${res_dir}"
+  mkdir -p "${work_out}" "${res_dir}"
 
   local args=(
     --type "${pkg_type}"
@@ -105,36 +106,46 @@ build_one() {
     --dest "${work_out}"
   )
 
-  if [[ "${pkg_type}" == "deb" ]]; then
+  if [[ "${pkg_type}" == "deb" || "${pkg_type}" == "rpm" ]]; then
+    cat > "${res_dir}/${pkg_name}.desktop" <<EOF
+[Desktop Entry]
+Name=${display_name}
+Name[zh_CN]=${display_name}
+Comment=${desc}
+Exec=APPLICATION_LAUNCHER
+Icon=APPLICATION_ICON
+Terminal=false
+Type=Application
+Categories=Network;
+MimeType=
+EOF
     args+=(
       --name "${pkg_name}"
       --linux-package-name "${pkg_name}"
+      --linux-menu-group "Network"
+      --linux-shortcut
+      --resource-dir "${res_dir}"
+    )
+  fi
+
+  if [[ "${pkg_type}" == "deb" ]]; then
+    args+=(
       --linux-deb-maintainer "2256882969@qq.com"
       --linux-app-category "net"
-      --linux-menu-group "Network"
       --linux-package-deps "python3, python3-dbus, python3-gi, gir1.2-glib-2.0"
-      --linux-shortcut
     )
     out_file="${DIST_DIR}/${pkg_name}-${APP_VERSION}-linux-${DEB_ARCH}.deb"
   elif [[ "${pkg_type}" == "rpm" ]]; then
     args+=(
-      --name "${pkg_name}"
-      --linux-package-name "${pkg_name}"
       --linux-app-category "Applications/Internet"
-      --linux-menu-group "Network"
-      --linux-shortcut
     )
     out_file="${DIST_DIR}/${pkg_name}-${APP_VERSION}-linux-${RPM_ARCH}.rpm"
   elif [[ "${pkg_type}" == "dmg" ]]; then
     local bundle_id="io.github.accelerator-s.${pkg_name}"
-    local mac_short_name="FTP Client"
-    if [[ "${role}" == "server" ]]; then
-      mac_short_name="FTP Server"
-    fi
     args+=(
       --name "${display_name}"
       --mac-package-identifier "${bundle_id}"
-      --mac-package-name "${mac_short_name}"
+      --mac-package-name "${display_name}"
     )
     out_file="${DIST_DIR}/${pkg_name}-${APP_VERSION}-macos-${MAC_ARCH}.dmg"
   else

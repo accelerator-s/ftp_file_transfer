@@ -117,6 +117,17 @@ jobs:
       - name: List artifacts
         run: ls -lh artifacts
 
+      - name: Delete existing release for same tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Deleting existing release $TAG..."
+            gh release delete "$TAG" --repo "$REPO" --yes
+          fi
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
@@ -142,7 +153,7 @@ jobs:
             - Apple Silicon（M1/M2/M3/M4）：`*-macos-arm64.dmg`
             - Intel：`*-macos-x64.dmg`
             - 打开 `.dmg` 将应用拖入 **应用程序（Applications）** 目录即可。
-            - 如首次打开提示“已损坏”或“无法验证开发者”，可执行：`xattr -cr "/Applications/FTP File Transfer Client.app"`（服务端对应替换名称）。
+            - 如首次打开提示“已损坏”或“无法验证开发者”，可执行：`xattr -cr "/Applications/FTP文件传输助手 客户端.app"`（服务端对应替换为 `FTP文件传输助手 服务端.app`）。
 
             ### 默认数据目录
             - Windows：`%LOCALAPPDATA%\ftp_file_transfer\`

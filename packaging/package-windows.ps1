@@ -148,9 +148,9 @@ Build-PortableExe `
     -InputDir $InputClient `
     -MainJar "ftp_file_transfer.jar" `
     -MainClass "FTP.Client.ClientGUI" `
-    -AppName "FTP-File-Transfer-Client" `
-    -DisplayTitle "FTP File Transfer Client" `
-    -Description "FTP/FTPS file transfer client with remote management and preview" `
+    -AppName "FTPClient" `
+    -DisplayTitle "FTP文件传输助手 客户端" `
+    -Description "用于浏览、上传和下载文件的 FTP/FTPS 客户端" `
     -IconPath (Join-Path $RootDir "packaging\icons\client.ico") `
     -ArtifactName "ftp-file-transfer-client-$AppVersion-windows-$Arch-portable.exe"
 
@@ -159,9 +159,9 @@ Build-PortableExe `
     -InputDir $InputServer `
     -MainJar "ftp_file_transfer-server.jar" `
     -MainClass "FTP.Server.FtpServer" `
-    -AppName "FTP-File-Transfer-Server" `
-    -DisplayTitle "FTP File Transfer Server" `
-    -Description "FTP/FTPS file transfer server with RBAC, TLS and security controls" `
+    -AppName "FTPServer" `
+    -DisplayTitle "FTP文件传输助手 服务端" `
+    -Description "支持权限控制与 FTPS 加密的 FTP 服务端" `
     -IconPath (Join-Path $RootDir "packaging\icons\server.ico") `
     -ArtifactName "ftp-file-transfer-server-$AppVersion-windows-$Arch-portable.exe"
 
