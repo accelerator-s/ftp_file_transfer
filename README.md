@@ -54,10 +54,6 @@
   <img src="static/images/server.png" alt="服务端管理界面" width="1080">
 </p>
 
-<p align="center">
-  <img src="static/images/users.png" alt="用户管理界面" width="1080">
-</p>
-
 ---
 
 ## 项目结构

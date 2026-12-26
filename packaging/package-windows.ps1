@@ -46,6 +46,22 @@ Copy-Item "lib\*.jar" $InputServer
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+function ConvertTo-JavaUnicodeEscape {
+    param([string]$Text)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $Text.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -gt 127) {
+            [void]$sb.Append(('\u{0:x4}' -f $code))
+        } elseif ($ch -eq '\') {
+            [void]$sb.Append('\\')
+        } else {
+            [void]$sb.Append($ch)
+        }
+    }
+    return $sb.ToString()
+}
+
 function Build-PortableZip {
     param(
         [string]$Role,
@@ -58,13 +74,38 @@ function Build-PortableZip {
         [string]$ArtifactName
     )
 
+    # Override WinLauncher.template with ASCII \uXXXX escapes so Chinese
+    # FileDescription stays intact even on CP1252/English Windows CI runners.
+    $ResDir = Join-Path $BuildDir "res-$Role"
+    if (Test-Path $ResDir) { Remove-Item -Recurse -Force $ResDir }
+    New-Item -ItemType Directory -Force -Path $ResDir | Out-Null
+    $escapedDesc = ConvertTo-JavaUnicodeEscape $Description
+    $launcherProps = @"
+FIXEDFILEINFO_FileVersion=FIXEDFILEINFO_FILE_VERSION
+FIXEDFILEINFO_ProductVersion=FIXEDFILEINFO_FILE_VERSION
+CompanyName=COMPANY_NAME
+FileDescription=$escapedDesc
+FileVersion=FILE_VERSION
+InternalName=INTERNAL_NAME
+LegalCopyright=LEGAL_COPYRIGHT
+OriginalFilename=ORIGINAL_FILENAME
+ProductName=PRODUCT_NAME
+ProductVersion=FILE_VERSION
+"@
+    [System.IO.File]::WriteAllText(
+        (Join-Path $ResDir "$AppName.properties"),
+        $launcherProps,
+        (New-Object System.Text.UTF8Encoding($false))
+    )
+
     Write-Host "=== Building Windows app-image for $Role ==="
     jpackage `
         --type app-image `
         --name $AppName `
         --app-version $AppVersion `
         --vendor $Vendor `
-        --description $Description `
+        --description $AppName `
+        --resource-dir $ResDir `
         --input $InputDir `
         --main-jar $MainJar `
         --main-class $MainClass `

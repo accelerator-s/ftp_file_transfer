@@ -586,8 +586,18 @@ public class ServerFunctions {
 		}
 		if (changed) {
 			handler.sendReply(250, "目录已删除。");
+		} else if (isDirectoryNonEmpty(dir)) {
+			handler.sendReply(550, "目录非空，无法删除。");
 		} else {
 			handler.sendReply(450, "无法删除目录。");
+		}
+	}
+
+	private static boolean isDirectoryNonEmpty(File dir) {
+		try (java.nio.file.DirectoryStream<Path> stream = Files.newDirectoryStream(dir.toPath())) {
+			return stream.iterator().hasNext();
+		} catch (IOException ignored) {
+			return false;
 		}
 	}
 

@@ -64,6 +64,7 @@ public class FtpClientHandler implements Runnable {
 	private volatile long lastActivityAt;
 	private volatile boolean closed;
 	private volatile boolean tlsActive;
+	private volatile String disconnectReason;
 	private boolean dataProtection;
 	private int invalidCommands;
 
@@ -96,10 +97,14 @@ public class FtpClientHandler implements Runnable {
 
 			while (!closed) {
 				command = readLineLimited(in, MAX_COMMAND_LENGTH);
-				if (closed || command == null) break;
+				if (closed || command == null) {
+					if (!closed && command == null) setDisconnectReason("对端关闭连接");
+					break;
+				}
 				lastActivityAt = System.currentTimeMillis();
 				if (command.trim().isEmpty()) {
 					if (++invalidCommands >= MAX_INVALID_COMMANDS) {
+						setDisconnectReason("无效命令过多");
 						sendReply(421, "无效命令过多，连接已关闭。");
 						return;
 					}
@@ -116,6 +121,7 @@ public class FtpClientHandler implements Runnable {
 						&& !commandName.equals("FEAT")) {
 					sendReply(534, "请先发送 AUTH TLS 命令。");
 					if (++invalidCommands >= MAX_INVALID_COMMANDS) {
+						setDisconnectReason("未启用 TLS 且无效命令过多");
 						sendReply(421, "无效命令过多，连接已关闭。");
 						return;
 					}
@@ -133,6 +139,7 @@ public class FtpClientHandler implements Runnable {
 					case "AUTH":
 						invalidCommands = 0;
 						if (!handleAuthCommand(commandArg)) {
+							setDisconnectReason("TLS 握手失败");
 							return;
 						}
 						break;
@@ -314,6 +321,7 @@ public class FtpClientHandler implements Runnable {
 						break;
 
 					case "QUIT":
+						setDisconnectReason("客户端主动退出 QUIT");
 						sendReply(221, "连接已关闭。");
 						Util.printGreenColor("客户端已断开连接");
 						return;
@@ -321,6 +329,7 @@ public class FtpClientHandler implements Runnable {
 					default:
 						Util.printRedColor("收到未知命令：" + SecurityUtil.sanitizeSingleLine(commandName));
 						if (++invalidCommands >= MAX_INVALID_COMMANDS) {
+							setDisconnectReason("无效命令过多");
 							sendReply(421, "无效命令过多，连接已关闭。");
 							return;
 						}
@@ -330,12 +339,15 @@ public class FtpClientHandler implements Runnable {
 			}
 
 		} catch (SocketTimeoutException e) {
+			setDisconnectReason("会话超时");
 			Util.printYellowColor("\n会话超时，已断开连接。");
 			FileLogger.info("客户端连接超时：" + clientIp + "（上次活动时间：" + lastActivityAt + "）");
 		} catch (IOException e) {
 			if (closed) return;
+			setDisconnectReason("通信异常：" + Util.describe(e));
 			Util.printRedColor("\n客户端通信失败：" + Util.describe(e));
 		} catch (Exception e) {
+			setDisconnectReason("处理异常：" + Util.describe(e));
 			Util.printRedColor("\n出错了：" + Util.describe(e));
 			FileLogger.error("处理客户端请求失败：" + Util.describe(e));
 		} finally {
@@ -633,20 +645,30 @@ public class FtpClientHandler implements Runnable {
 		int max = config.getPassivePortMax();
 		if (min > 0 && max >= min) {
 			int rangeSize = max - min + 1;
-			int tries = Math.min(rangeSize, 100);
-			for (int i = 0; i < tries; i++) {
-				int port = min + SECURE_RANDOM.nextInt(rangeSize);
+			int startOffset = SECURE_RANDOM.nextInt(rangeSize);
+			for (int i = 0; i < rangeSize; i++) {
+				int port = min + (startOffset + i) % rangeSize;
+				ServerSocket candidate = null;
 				try {
-					passiveDataSocket = new ServerSocket(port, 1, bindAddr);
+					candidate = new ServerSocket();
+					candidate.setReuseAddress(true);
+					candidate.bind(new InetSocketAddress(bindAddr, port), 1);
+					passiveDataSocket = candidate;
 					passiveDataPort = port;
 					break;
 				} catch (IOException ignored) {
-					// 端口被占用，换一个重试
+					closeQuietly(candidate);
 				}
+			}
+			if (passiveDataSocket == null) {
+				FileLogger.warning("被动端口范围 " + min + "-" + max + " 暂时全部占用，已临时回退到系统分配端口。");
 			}
 		}
 		if (passiveDataSocket == null) {
-			passiveDataSocket = new ServerSocket(0, 1, bindAddr);
+			ServerSocket candidate = new ServerSocket();
+			candidate.setReuseAddress(true);
+			candidate.bind(new InetSocketAddress(bindAddr, 0), 1);
+			passiveDataSocket = candidate;
 			passiveDataPort = passiveDataSocket.getLocalPort();
 		}
 		connectionMode = "PASSIVE";
@@ -823,6 +845,16 @@ public class FtpClientHandler implements Runnable {
 	long lastActivityAt() { return lastActivityAt; }
 	int clientPort() { return controlSocket.getPort(); }
 	boolean isClosed() { return closed; }
+
+	void setDisconnectReason(String reason) {
+		if (disconnectReason == null && reason != null && !reason.trim().isEmpty()) {
+			disconnectReason = reason.trim();
+		}
+	}
+
+	String getDisconnectReason() {
+		return disconnectReason != null ? disconnectReason : (closed ? "服务端主动关闭" : null);
+	}
 
 	void close() {
 		closed = true;

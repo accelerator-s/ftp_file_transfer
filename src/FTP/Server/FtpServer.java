@@ -96,13 +96,19 @@ public class FtpServer {
                     pool.execute(() -> {
                         try {
                             // 入队时名单可能刚好改变，注册后再检查一次。
-                            if (!stopping && !handler.isClosed() && config.allows(clientIp)) handler.run();
+                            if (stopping) {
+                                handler.setDisconnectReason("服务端停止");
+                            } else if (!config.allows(clientIp)) {
+                                handler.setDisconnectReason("IP 访问规则拒绝");
+                            } else if (!handler.isClosed()) {
+                                handler.run();
+                            }
                         } finally {
                             handler.close();
                             clients.remove(handler);
                             limit.release();
                             releaseIpSlot(clientIp);
-                            FileLogger.logDisconnection(handler.getCurrentUsername(), clientIp);
+                            FileLogger.logDisconnection(handler.getCurrentUsername(), clientIp, handler.getDisconnectReason());
                         }
                     });
                 } catch (IOException e) {
@@ -167,7 +173,12 @@ public class FtpServer {
     }
 
     boolean kick(FtpClientHandler client) {
+        return kick(client, "管理员断开");
+    }
+
+    private boolean kick(FtpClientHandler client, String reason) {
         if (!clients.contains(client) || client.isClosed()) return false;
+        client.setDisconnectReason(reason);
         client.close();
         FileLogger.logAudit(client.getCurrentUsername(), client.getClientAddress(), "KICK",
                 "port=" + client.clientPort());
@@ -177,7 +188,7 @@ public class FtpServer {
     int enforceIpRules(ServerConfig config) {
         int disconnected = 0;
         for (FtpClientHandler client : currentClients()) {
-            if (!config.allows(client.getClientAddress()) && kick(client)) disconnected++;
+            if (!config.allows(client.getClientAddress()) && kick(client, "IP 访问规则拒绝")) disconnected++;
         }
         return disconnected;
     }
@@ -191,6 +202,9 @@ public class FtpServer {
         if (listener != null) try {
             listener.close();
         } catch (IOException ignored) {}
-        for (FtpClientHandler client : clients) client.close();
+        for (FtpClientHandler client : clients) {
+            client.setDisconnectReason("服务端停止");
+            client.close();
+        }
     }
 }

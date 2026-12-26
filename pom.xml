@@ -6,7 +6,7 @@
 
     <groupId>ftp</groupId>
     <artifactId>ftp_file_transfer</artifactId>
-    <version>1.4.0</version>
+    <version>1.5.0</version>
     <packaging>jar</packaging>
     <name>FTP文件传输助手</name>
     <description>用于浏览、上传和下载文件的 FTP 客户端和服务端。</description>

@@ -12,10 +12,11 @@ import javax.swing.tree.*;
 import java.awt.*;
 import java.awt.event.*;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Vector;
 import java.util.concurrent.ExecutionException;
 import java.util.prefs.Preferences;
 
@@ -29,14 +30,17 @@ public class ServerGUI extends JFrame {
     private static final String[] TITLES = {"FTP 站点", "FTP 用户", "连接管理", "服务器日志"};
     private static final ShellIcon[] SYMBOLS = {SITE, USERS, NETWORK, LOG};
     private static final Color LINE = new Color(0xaab8c8), STRIP = new Color(0xe5edf7);
+    private static final int RECENT_LOG_INITIAL = 10, RECENT_LOG_PAGE = 10;
+    private static final int FULL_LOG_INITIAL = 100, FULL_LOG_PAGE = 100;
     private final Preferences prefs = Preferences.userNodeForPackage(ServerGUI.class);
     private final TraySupport tray;
     private final JLabel status = label("就绪", SERVER, 16);
     private final JLabel indicator = new JLabel(), title = new JLabel(), address = new JLabel();
+    private final JLabel recentLogTitle = section("最近的服务器日志");
     private ServerConfig config = new ServerConfig();
     private final UserPanel users = new UserPanel(status::setText, () -> config.isPasswordPolicyEnabled());
-    private final DefaultTableModel events = model("时间", "类别", "内容");
-    private final JTable logTable = table(events, 175, 80, 410);
+    private final LogView recentLogView = new LogView(RECENT_LOG_INITIAL, RECENT_LOG_PAGE, this::onRecentLogChanged);
+    private final LogView fullLogView = new LogView(FULL_LOG_INITIAL, FULL_LOG_PAGE, this::onFullLogChanged);
     private final DefaultMutableTreeNode local = new DefaultMutableTreeNode("本机");
     private final DefaultMutableTreeNode site = new DefaultMutableTreeNode(TITLES[0]);
     private final JTree tree = new JTree(local);
@@ -52,7 +56,7 @@ public class ServerGUI extends JFrame {
     private final JButton restart = button("重新启动", REFRESH, 17, () -> stop(true, false));
     private final JButton edit = button("基本设置…", SETTINGS, 17, () -> settings(0));
     private final JButton guard = button("安全防护…", LOCK, 17, () -> settings(3));
-    private final Timer timer = new Timer(1000, e -> { updateState(); readLog(); });
+    private final Timer timer = new Timer(1000, e -> { updateState(); pollActiveLog(); });
     private enum ServerState {
         STOPPED("已停止", STOP, TRAY_SERVER_STOPPED),
         STARTING("正在启动", REFRESH, TRAY_SERVER_STOPPED),
@@ -73,8 +77,7 @@ public class ServerGUI extends JFrame {
 
     private FtpServer server;
     private final ConnectionPanel connections = new ConnectionPanel(() -> server, () -> config, status::setText);
-    private boolean listening, stopping, again, restarting, exiting, loadingLog;
-    private long lastModified = -1, lastSize = -1;
+    private boolean listening, stopping, again, restarting, exiting;
     private String boundDb;
 
     private ServerGUI() {
@@ -102,9 +105,8 @@ public class ServerGUI extends JFrame {
         center.add(banner, BorderLayout.NORTH);
         views.add(overview(), TITLES[0]);
         views.add(users, TITLES[1]);
-        logTable.setAutoCreateRowSorter(true);
         views.add(connections, TITLES[2]);
-        views.add(scroll(logTable), TITLES[3]);
+        views.add(fullLogView.scrollPane, TITLES[3]);
         center.add(views);
         JPanel right = panel(new BorderLayout(), PAPER);
         right.add(heading("操作"), BorderLayout.NORTH);
@@ -133,7 +135,6 @@ public class ServerGUI extends JFrame {
         });
         boolean valid = load();
         showPage(0, true);
-        readLog();
         timer.start();
         if (valid) start();
     }
@@ -308,10 +309,9 @@ public class ServerGUI extends JFrame {
         JPanel content = panel(new BorderLayout(), PAPER);
         content.add(info, BorderLayout.NORTH);
         JPanel recent = panel(new BorderLayout(), PAPER);
-        recent.add(section("最近的服务器日志"), BorderLayout.NORTH);
-        JTable recentEvents = table(events, 175, 80, 410);
-        recentEvents.setPreferredScrollableViewportSize(new Dimension(px(340), px(76)));
-        recent.add(scroll(recentEvents));
+        recent.add(recentLogTitle, BorderLayout.NORTH);
+        recentLogView.table.setPreferredScrollableViewportSize(new Dimension(px(340), px(76)));
+        recent.add(recentLogView.scrollPane);
         content.add(recent);
         home.add(scroll(content));
         return home;
@@ -334,6 +334,10 @@ public class ServerGUI extends JFrame {
         actions.removeAll();
         JPanel items = panel(new GridLayout(0, 1), PAPER);
         if (server != null && !stopping && listening) status.setText("正在监听端口 " + config.getControlPort());
+        if (page == 0) {
+            onRecentLogChanged();
+            recentLogView.poll();
+        }
         if (page == 1) {
             String db = config.getUsersDatabase();
             if (!db.isEmpty() && !users.isBound()) {
@@ -354,7 +358,8 @@ public class ServerGUI extends JFrame {
             status.setText("连接管理");
         }
         if (page == 3) {
-            status.setText("服务器日志（最多显示最近 500 条）");
+            onFullLogChanged();
+            fullLogView.poll();
             items.add(section("服务器日志"));
             items.add(button("打开日志文件夹", FOLDER, 17, () -> browse("logs")));
         }
@@ -405,8 +410,8 @@ public class ServerGUI extends JFrame {
     private void refresh() {
         if (server == null && !load()) return;
         if (page == 1) users.reload();
-        lastModified = -1;
-        readLog();
+        if (page == 0) recentLogView.reload();
+        else if (page == 3) fullLogView.reload();
         updateState();
     }
 
@@ -751,7 +756,7 @@ public class ServerGUI extends JFrame {
                     restarting = false;
                     status.setText("正在监听端口 " + config.getControlPort());
                     updateState();
-                    readLog();
+                    pollActiveLog();
                 }));
                 return null;
             }
@@ -775,13 +780,12 @@ public class ServerGUI extends JFrame {
                     exiting = false;
                     restarting = false;
                     updateState();
-                    readLog();
                     dispose();
                     return;
                 }
                 if (restartNow) {
                     restarting = true;
-                    readLog();
+                    pollActiveLog();
                     if (!start(true)) {
                         restarting = false;
                         updateState();
@@ -803,7 +807,7 @@ public class ServerGUI extends JFrame {
                     status.setText("FTP 站点已停止。");
                 }
                 updateState();
-                readLog();
+                pollActiveLog();
             }
         }.execute();
         return true;
@@ -841,42 +845,278 @@ public class ServerGUI extends JFrame {
         new Thread(current::stop, "FTP-stop").start();
     }
 
-    /** 只读日志末尾。关闭站点后仍能查看最近的记录。 */
-    private void readLog() {
-        File file = FileLogger.getLogFile();
-        long modified = file.lastModified(), size = file.length();
-        if (loadingLog || !file.isFile() || (modified == lastModified && size == lastSize)) return;
-        loadingLog = true;
-        new SwingWorker<List<String[]>, Void>() {
-            protected List<String[]> doInBackground() throws IOException {
-                List<String[]> result = new ArrayList<>();
-                try(RandomAccessFile input = new RandomAccessFile(file, "r")) {
-                    long offset = Math.max(0, size - 128 * 1024);
-                    input.seek(offset);
-                    byte[] data = new byte[(int)(size - offset)];
-                    input.readFully(data);
-                    String[] lines = new String(data, StandardCharsets.UTF_8).split("\\r?\\n");
-                    for (int i = lines.length - 1; i >= 0 && result.size() < 500; i--) {
-                        String line = lines[i];
-                        int end = line.indexOf("] ", 23);
-                        if (line.startsWith("[") && end > 23)
-                            result.add(new String[] {line.substring(1, 20), line.substring(23, end), line.substring(end + 2)});
+    private void pollActiveLog() {
+        if (page == 0) recentLogView.poll();
+        else if (page == 3) fullLogView.poll();
+    }
+
+    private void onRecentLogChanged() {
+        recentLogTitle.setText(logSummary(recentLogView, "最近的服务器日志"));
+    }
+
+    private void onFullLogChanged() {
+        if (page == 3) {
+            status.setText(logSummary(fullLogView, "服务器日志"));
+        }
+    }
+
+    private static String logSummary(LogView view, String prefix) {
+        return view.errorMessage != null ? view.errorMessage : prefix;
+    }
+
+    private static final class LogTableModel extends DefaultTableModel {
+        LogTableModel() {
+            super(new String[] {"时间", "类别", "内容"}, 0);
+        }
+
+        @Override public boolean isCellEditable(int r, int c) {
+            return false;
+        }
+
+        @SuppressWarnings("unchecked")
+        void replaceAll(List<String[]> rows) {
+            dataVector.clear();
+            if (rows != null) {
+                for (String[] row : rows) {
+                    Vector<Object> v = new Vector<>(row.length);
+                    Collections.addAll(v, row);
+                    dataVector.add(v);
+                }
+            }
+            fireTableDataChanged();
+        }
+
+        @SuppressWarnings("unchecked")
+        void prependRows(List<String[]> rows) {
+            if (rows == null || rows.isEmpty()) return;
+            List<Vector<Object>> batch = new ArrayList<>(rows.size());
+            for (String[] row : rows) {
+                Vector<Object> v = new Vector<>(row.length);
+                Collections.addAll(v, row);
+                batch.add(v);
+            }
+            dataVector.addAll(0, batch);
+            fireTableRowsInserted(0, batch.size() - 1);
+        }
+
+        @SuppressWarnings("unchecked")
+        void appendRows(List<String[]> rows) {
+            if (rows == null || rows.isEmpty()) return;
+            int first = dataVector.size();
+            for (String[] row : rows) {
+                Vector<Object> v = new Vector<>(row.length);
+                Collections.addAll(v, row);
+                dataVector.add(v);
+            }
+            fireTableRowsInserted(first, dataVector.size() - 1);
+        }
+    }
+
+    /** 倒序分页加载的日志视图：启动仅读取最新一页，新日志增量置顶，向下滚动按需加载更早记录。 */
+    private static final class LogView {
+        private final int initialSize;
+        private final int pageSize;
+        private final Runnable onStateChange;
+        final LogTableModel model = new LogTableModel();
+        final JTable table = table(model, 175, 80, 410);
+        final JScrollPane scrollPane = scroll(table);
+
+        private ServerLogReader reader;
+        private File readerFile;
+        private ServerLogReader.Cursor cursor;
+        private ServerLogReader.TailState tail;
+        private int generation;
+        private boolean loading, pendingLoadOlder, adjustingScroll;
+        boolean initialized, hasMore;
+        String errorMessage;
+
+        LogView(int initialSize, int pageSize, Runnable onStateChange) {
+            this.initialSize = initialSize;
+            this.pageSize = pageSize;
+            this.onStateChange = onStateChange;
+            JScrollBar bar = scrollPane.getVerticalScrollBar();
+            bar.addAdjustmentListener(e -> {
+                if (adjustingScroll || !hasMore) return;
+                if (isNearBottom(bar)) loadOlder();
+            });
+        }
+
+        private ServerLogReader ensureReader(File file) {
+            if (reader == null || !file.equals(readerFile)) {
+                readerFile = file;
+                reader = new ServerLogReader(file);
+            }
+            return reader;
+        }
+
+        private boolean isNearBottom(JScrollBar bar) {
+            int max = bar.getMaximum();
+            int extent = bar.getVisibleAmount();
+            if (extent <= 0 || max <= extent || bar.getValue() <= 0) return false;
+            int desired = Math.min(px(120), table.getRowHeight() * Math.max(1, Math.min(6, pageSize / 3)));
+            int threshold = Math.min(desired, Math.max(table.getRowHeight(), (max - extent) / 2));
+            return bar.getValue() + extent >= max - threshold;
+        }
+
+        void reload() {
+            final int gen = ++generation;
+            final File file = FileLogger.getLogFile();
+            final ServerLogReader r = ensureReader(file);
+            loading = true;
+            pendingLoadOlder = false;
+            errorMessage = null;
+            onStateChange.run();
+            new SwingWorker<ServerLogReader.PageResult, Void>() {
+                @Override protected ServerLogReader.PageResult doInBackground() throws IOException {
+                    return r.readLatest(initialSize);
+                }
+
+                @Override protected void done() {
+                    if (gen != generation) return;
+                    loading = false;
+                    try {
+                        ServerLogReader.PageResult res = get();
+                        adjustingScroll = true;
+                        try {
+                            model.replaceAll(res.rows);
+                            scrollPane.getVerticalScrollBar().setValue(0);
+                        } finally {
+                            adjustingScroll = false;
+                        }
+                        cursor = res.cursor;
+                        tail = res.tail;
+                        hasMore = res.hasMore;
+                        initialized = true;
+                        errorMessage = null;
+                    } catch (Exception e) {
+                        errorMessage = "无法读取日志，" + Util.describe(e);
+                    }
+                    onStateChange.run();
+                }
+            }.execute();
+        }
+
+        void poll() {
+            File file = FileLogger.getLogFile();
+            if (!initialized || !file.equals(readerFile)) {
+                reload();
+                return;
+            }
+            if (loading) return;
+            if (tail != null) {
+                boolean exists = file.isFile();
+                long size = exists ? file.length() : 0L;
+                long modified = exists ? file.lastModified() : 0L;
+                if (size == tail.offset && modified == tail.lastModified) {
+                    return;
+                }
+            }
+            final int gen = generation;
+            final ServerLogReader r = ensureReader(file);
+            final ServerLogReader.TailState prevTail = tail;
+            loading = true;
+            new SwingWorker<ServerLogReader.TailResult, Void>() {
+                @Override protected ServerLogReader.TailResult doInBackground() throws IOException {
+                    return r.readNewer(prevTail);
+                }
+
+                @Override protected void done() {
+                    if (gen != generation) return;
+                    loading = false;
+                    try {
+                        ServerLogReader.TailResult res = get();
+                        if (res.rotated) {
+                            reload();
+                            return;
+                        }
+                        tail = res.tail;
+                        errorMessage = null;
+                        if (!res.rows.isEmpty()) {
+                            prependPreservingScroll(res.rows);
+                        }
+                    } catch (Exception e) {
+                        errorMessage = "无法读取日志，" + Util.describe(e);
+                    }
+                    onStateChange.run();
+                    if (pendingLoadOlder && hasMore) {
+                        pendingLoadOlder = false;
+                        loadOlder();
                     }
                 }
-                return result;
+            }.execute();
+        }
+
+        void loadOlder() {
+            if (!initialized || !hasMore) return;
+            if (loading) {
+                pendingLoadOlder = true;
+                return;
             }
-            protected void done() {
-                loadingLog = false;
-                try {
-                    List<String[]> rows = get();
-                    replaceRows(events, rows);
-                    lastModified = modified;
-                    lastSize = size;
-                } catch (Exception e) {
-                    status.setText("无法读取日志，" + Util.describe(e));
+            final int gen = generation;
+            final ServerLogReader r = ensureReader(readerFile == null ? FileLogger.getLogFile() : readerFile);
+            final ServerLogReader.Cursor cur = cursor;
+            final ServerLogReader.TailState curTail = tail;
+            loading = true;
+            new SwingWorker<ServerLogReader.PageResult, Void>() {
+                @Override protected ServerLogReader.PageResult doInBackground() throws IOException {
+                    return r.readOlder(cur, curTail, pageSize);
                 }
+
+                @Override protected void done() {
+                    if (gen != generation) return;
+                    loading = false;
+                    try {
+                        ServerLogReader.PageResult res = get();
+                        if (res.stale) {
+                            reload();
+                            return;
+                        }
+                        cursor = res.cursor;
+                        hasMore = res.hasMore;
+                        errorMessage = null;
+                        if (!res.rows.isEmpty()) {
+                            model.appendRows(res.rows);
+                        } else if (hasMore && isNearBottom(scrollPane.getVerticalScrollBar())) {
+                            SwingUtilities.invokeLater(LogView.this::loadOlder);
+                        }
+                    } catch (Exception e) {
+                        errorMessage = "无法读取日志，" + Util.describe(e);
+                    }
+                    onStateChange.run();
+                }
+            }.execute();
+        }
+
+        private void prependPreservingScroll(List<String[]> rows) {
+            JScrollBar bar = scrollPane.getVerticalScrollBar();
+            int oldVal = bar.getValue();
+            boolean atTop = oldVal <= 2;
+            int[] selected = table.getSelectedRows();
+            int added = rows.size();
+            adjustingScroll = true;
+            try {
+                model.prependRows(rows);
+                if (selected.length > 0) {
+                    table.clearSelection();
+                    for (int r : selected) {
+                        int next = r + added;
+                        if (next < table.getRowCount()) table.addRowSelectionInterval(next, next);
+                    }
+                }
+                if (!atTop) {
+                    int delta = added * table.getRowHeight();
+                    JViewport viewport = scrollPane.getViewport();
+                    Point pos = viewport.getViewPosition();
+                    scrollPane.validate();
+                    int maxScroll = Math.max(0, table.getHeight() - viewport.getHeight());
+                    viewport.setViewPosition(new Point(pos.x, Math.min(pos.y + delta, maxScroll)));
+                } else {
+                    bar.setValue(0);
+                }
+            } finally {
+                adjustingScroll = false;
             }
-        }.execute();
+        }
     }
 
     public static void launch() {

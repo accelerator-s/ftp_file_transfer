@@ -220,7 +220,19 @@ public class FileLogger {
      * @param clientAddress 客户端地址
      */
     public static void logDisconnection(String username, String clientAddress) {
-        log("[断开] " + joinSubject(formatSource(clientAddress), username, "已断开连接"));
+        logDisconnection(username, clientAddress, null);
+    }
+
+    /**
+     * 记录客户端断开连接及原因。
+     *
+     * @param username 用户名
+     * @param clientAddress 客户端地址
+     * @param reason 断开原因（可选）
+     */
+    public static void logDisconnection(String username, String clientAddress, String reason) {
+        String detail = (reason == null || reason.trim().isEmpty()) ? "" : "（" + reason.trim() + "）";
+        log("[断开] " + joinSubject(formatSource(clientAddress), username, "已断开连接" + detail));
     }
 
     /**

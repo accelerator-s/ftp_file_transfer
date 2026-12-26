@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -96,6 +97,63 @@ class ConnectionManagementTest {
             executor.shutdown();
             FileLogger.setEnabled(true);
             serving.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test void rmdReturns550ForNonEmptyDirectoryAndRecordsDisconnectReason() throws Exception {
+        Path folder = Files.createDirectory(root.resolve("nonempty"));
+        Path file = Files.write(folder.resolve("item.txt"), "hello".getBytes(StandardCharsets.UTF_8));
+
+        ServerConfig config = new ServerConfig();
+        config.setRootDirectory(root.toString());
+        config.setPassivePortRange(0, 0);
+        String hash = org.mindrot.jbcrypt.BCrypt.hashpw("pw", org.mindrot.jbcrypt.BCrypt.gensalt(4));
+        FileLogger.setEnabled(false);
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            AtomicReference<FtpClientHandler> holder = new AtomicReference<>();
+            ExecutorService exec = Executors.newSingleThreadExecutor();
+            Future<?> task = exec.submit(() -> {
+                try {
+                    FtpClientHandler handler = new FtpClientHandler(listener.accept(), config, null,
+                            name -> new UserInfo(name, hash, UserProfile.ADMINISTRADOR, true));
+                    holder.set(handler);
+                    handler.run();
+                } catch (IOException e) {
+                    throw new AssertionError(e);
+                }
+            });
+            try (Socket client = new Socket("127.0.0.1", listener.getLocalPort())) {
+                client.setSoTimeout(5000);
+                BufferedReader in = reader(client);
+                PrintWriter out = new PrintWriter(
+                        new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8), true);
+                assertTrue(in.readLine().startsWith("220"));
+                out.print("USER admin\r\n");
+                out.flush();
+                assertTrue(in.readLine().startsWith("331"));
+                out.print("PASS pw\r\n");
+                out.flush();
+                assertTrue(in.readLine().startsWith("230"));
+
+                out.print("RMD nonempty\r\n");
+                out.flush();
+                assertTrue(in.readLine().startsWith("550"));
+
+                Files.delete(file);
+                out.print("RMD nonempty\r\n");
+                out.flush();
+                assertTrue(in.readLine().startsWith("250"));
+
+                out.print("QUIT\r\n");
+                out.flush();
+                assertTrue(in.readLine().startsWith("221"));
+            } finally {
+                task.get(5, TimeUnit.SECONDS);
+                exec.shutdown();
+            }
+            assertEquals("客户端主动退出 QUIT", holder.get().getDisconnectReason());
+        } finally {
+            FileLogger.setEnabled(true);
         }
     }
 
